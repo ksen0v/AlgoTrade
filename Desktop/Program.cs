@@ -90,7 +90,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        VelopackApp.Build().Run();
+        VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/AlgoTrade;component/Theme.xaml", UriKind.Relative) });
         app.DispatcherUnhandledException += (_, e) =>
