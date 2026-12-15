@@ -94,16 +94,22 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
         var root = doc.RootElement;
         string code = root.Str("code");
         if (code == "200000" && response.IsSuccessStatusCode) return root.GetProperty("data").Clone();
-        if (code is "429000" or "200002" or "1015")
-        {
-            Backoff(code == "200002" ? 10000 : 30000);
-            throw new IOException("Rate limit");
-        }
-        if (code.Length is < 4 or > 7 || !code.All(char.IsAsciiDigit) ||
-            code.StartsWith('5') || code == "300018" || root.Str("msg").Contains("duplicate", StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Unknown response");
+        if (code == "200000" || Uncertain(code, root)) throw new IOException("Unknown response");
+        var reason = Refusal(code, root);
+        if (method != "POST" && code is ("429000" or "200002" or "1015")) throw new IOException("Rate limit");
+        throw new Rejected(reason);
+    }
+
+    internal static bool Uncertain(string code, JsonElement root) =>
+        code.Length is < 4 or > 7 || !code.All(char.IsAsciiDigit) ||
+        code.StartsWith('5') || code == "300018" || root.Str("msg").Contains("duplicate", StringComparison.OrdinalIgnoreCase);
+
+    internal static string Refusal(string code, JsonElement root)
+    {
+        if (code is "429000" or "200002" or "1015") Backoff(code == "200002" ? 10000 : 30000);
         string reason = code switch
         {
+            "429000" or "200002" or "1015" => "Слишком много запросов. Пауза по лимиту KuCoin.",
             "400002" => "Синхронизируйте часы Windows.",
             "400003" => "API Key не найден.",
             "400004" => "Проверьте API Passphrase.",
@@ -122,6 +128,6 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
             "100001" or "300000" or "400100" => "Проверьте параметры запроса.",
             _ => "Запрос отклонён. Проверьте контракт и права аккаунта."
         };
-        throw new Rejected($"KuCoin {code} · {reason}");
+        return $"KuCoin {code} · {reason}";
     }
 }

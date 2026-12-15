@@ -2,7 +2,7 @@ namespace AlgoTrade.Core;
 
 // A rule runs on one synchronization context. Stop records intent synchronously,
 // including while a network call is pending. No continuation can start a second step.
-public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save,
+public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Action save,
     Action<string, bool> alert, TimeProvider? clock = null)
 {
     private DateTimeOffset Now => (clock ?? TimeProvider.System).GetUtcNow();
@@ -20,6 +20,7 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
     {
         if (Busy || rule.Locked) return;
         P.Validate();
+        rule.Grid?.Validate(P);
         rule.ResetCycle();
         rule.PreviousValue = 0;
         rule.Intent = Intent.Run;
@@ -35,7 +36,10 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
         if (!rule.Locked) return;
         rule.Intent = Intent.Stop;
         rule.Status = "Остановка";
-        if (rule.Order is { } o) o.Canceling = true;
+        foreach (var order in rule.ActiveOrders) order.Canceling = true;
+        rule.Suggested = null;
+        if (rule.Basket != null)
+            foreach (var level in rule.Basket.Levels) level.NextAttempt = default;
         rule.Log("Запрошена остановка");
         retry = nextCancel = default;
         dirty = true;
@@ -45,13 +49,18 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
     public void Detach()
     {
         if (!rule.Locked || Stopping) return;
-        rule.Intent = rule.Order == null ? Intent.Off : Intent.Observe;
-        rule.Status = rule.Order == null ? "Остановлена" : "Без перестановок";
+        rule.Intent = rule.HasOrders ? Intent.Observe : Intent.Off;
+        rule.Status = rule.HasOrders ? "Без перестановок" : "Остановлена";
         save();
     }
 
-    public void Invalidate(bool reconnect = false)
+    public void Invalidate(bool reconnect = false, string? orderId = null)
     {
+        if (rule.Grid != null && !string.IsNullOrEmpty(orderId) && !reconnect)
+        {
+            if (rule.Basket?.Levels.Any(l => l.Live?.Id == orderId) == true) changedOrders.Add(orderId);
+            return;
+        }
         dirty = true;
         resync |= reconnect;
     }
@@ -72,7 +81,12 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
         Busy = true;
         try
         {
-            if (quote != null) Market = quote.Reference(P.Side);
+            if (quote != null && !Stopping) Market = quote.Reference(P.Side);
+            if (rule.Grid is { } grid && !rule.Waiting)
+            {
+                await GridStep(grid, quote);
+                return;
+            }
             if (rule.Order is { } o)
             {
                 if (Stopping || o.Canceling)
@@ -133,12 +147,13 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
                 rule.PreviousValue = 0;
                 rule.Log("Закрытие подтверждено");
                 save();
+                if (rule.Grid != null) return;
             }
 
             resync = false;
             await Place();
         }
-        catch (Rejected e) when (rule.Order == null)
+        catch (Rejected e) when (!rule.HasOrders)
         {
             if (Stopping) End("Остановлена");
             else End(e.Message, true);
@@ -146,7 +161,7 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
         catch (Exception e) when (e is not StorageFailure)
         {
             Pause(e is Rejected r ? r.Message : null);
-            if (Stopping && rule.Order == null) End("Остановлена");
+            if (Stopping && !rule.HasOrders) End("Остановлена");
         }
         finally { Busy = false; }
     }

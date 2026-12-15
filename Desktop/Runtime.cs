@@ -88,12 +88,12 @@ public partial class MainWindow
                     foreach (var card in p.Cards.Where(c => symbol == null || c.Symbol == symbol))
                     foreach (var rule in card.Rules)
                         if (string.IsNullOrEmpty(id) || rule.Order?.Id == null || rule.Order.Id == id)
-                            engines.GetValueOrDefault(rule)?.Invalidate(symbol == null);
+                            engines.GetValueOrDefault(rule)?.Invalidate(symbol == null, id);
                 });
             foreach (var c in active)
             foreach (var r in c.Rules.Where(r => r.Locked))
             {
-                if (p.Verified || r.Intent is Intent.Stop or Intent.Observe || r.Order != null)
+                if (p.Verified || r.Intent is Intent.Stop or Intent.Observe || r.HasOrders)
                     Advance(GetEngine(p,c,r),p.Api.Latest(c.Symbol));
                 if (r.Intent == Intent.Run && p.Api.FeedError is { } error && r.Order?.Canceling != true) r.Status = error;
             }
@@ -145,10 +145,15 @@ public partial class MainWindow
             return;
         }
         var config = r.Config;
-        var caution = config.Partial == Partial.NewOrder ? "\nКаждое частичное исполнение может наращивать позицию на новый номинал." : "";
+        var caution = r.Grid?.Mode == GridPartial.Refill
+            ? "\nПри перестановке сетка добавит полный номинал сверх исполненного. Рост позиции не ограничен."
+            : config.Partial == Partial.NewOrder ? "\nКаждое частичное исполнение может наращивать позицию на новый номинал." : "";
+        var details = r.Grid is { } grid
+            ? $"Сетка · {grid.Count} ур. от {Num(config.Offset)} до {Num(grid.Far)}%. {ModeName(grid.Mode)}.\nПорог {Num(config.Threshold)}%. Отклонённые заявки повторяем на тех же уровнях."
+            : $"Отступ {Num(config.Offset)}%.";
         if (config.Repeat) caution += "\nПосле закрытия позиции вход повторится.";
         if (!Confirm($"Запустить реальную торговлю?\n\n{p.Name} · {c.Symbol} · {r.Side} · {Num(config.Notional)} USDT\n" +
-            $"KuCoin применит {c.Margin} и плечо {c.Leverage}× к контракту. Отступ {Num(config.Offset)}%.{caution}\n" +
+            $"KuCoin применит {c.Margin} и плечо {c.Leverage}× к контракту. {details}{caution}\n" +
             "Активное правило продолжит работу в трее и после восстановления связи или сбоя.")) return;
         if (data.Profiles.Where(other => other != p && other.Uid == p.Uid)
             .SelectMany(other => other.Cards).Any(other => other.Symbol == c.Symbol &&
@@ -169,8 +174,9 @@ public partial class MainWindow
         var body = Stack();
         var dialog = Dialog(this, manager == null ? "Выход из AlgoTrade" : "Установка обновления",520,body);
         var lines = data.Profiles.SelectMany(p => p.Cards.SelectMany(c => c.Rules.Where(r => r.Locked)
-            .Select(r => $"{p.Name} · {c.Symbol} · {r.Side} · " + (r.Order is { } o
-                ? $"{o.Size-o.Seen} контр. по {Num(o.Price)} · {o.Id ?? o.ClientId}" : r.Status)))).ToList();
+            .SelectMany(r => r.ActiveOrders.Select(o => $"{p.Name} · {c.Symbol} · {r.Side} · " +
+                $"{o.Size-o.Seen} контр. по {Num(o.Price)} · {o.Id ?? o.ClientId}")
+                .DefaultIfEmpty($"{p.Name} · {c.Symbol} · {r.Side} · {r.Status}")))).ToList();
         body.Children.Add(LabelText(lines.Count == 0 ? "Перезапустить AlgoTrade для обновления?" : "Активные правила и возможные заявки",16,"ink",true));
         if (lines.Count > 0) body.Children.Add(Box(LabelText(string.Join("\n\n",lines))).Space(12));
         body.Children.Add(LabelText("При снятии дождёмся подтверждения в трее. Открытые позиции останутся на бирже.",13,"muted").Space(12));
@@ -191,7 +197,9 @@ public partial class MainWindow
             body.Children.Add(Btn("Выйти с активными заявками", () =>
             {
                 if (data.Profiles.Any(p => p.Cards.Any(c => c.Rules.Any(r => r.Intent == Intent.Stop)))) return;
-                foreach (var engine in engines.Values) engine.Detach();
+                foreach (var profile in data.Profiles)
+                foreach (var c in profile.Cards)
+                foreach (var r in c.Rules.Where(r => r.Locked)) GetEngine(profile,c,r).Detach();
                 dialog.Close();
                 Quit();
             }).Space(7));

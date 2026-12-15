@@ -196,6 +196,8 @@ hold.Clock.Step();
 await hold.Engine.Tick(new Book(119, 120));
 Check(hold.Api.Submits == 1 && hold.Api.Cancels == 2, "no replacement while cancel pending");
 
+await GridChecks.Run(Check);
+
 var handler = new Recorded();
 using var adapter = new Exchange(new Credentials { Key = "sample", Secret = "sample", Passphrase = "sample" }, new HttpClient(handler));
 var account = await adapter.Verify();
@@ -209,6 +211,18 @@ handler.Hedge = true;
 await adapter.Prepare(stop.Card, true);
 await adapter.Submit(stop.Card, Direction.Short, sell, () => true);
 Check(handler.Writes == 1, "short side and post-only JSON");
+
+Check(await adapter.FreeLevels(stop.Card.Symbol) == 96, "available grid capacity counts existing orders");
+Order[] batch = [new("aa", 100, 98, 10, .01m), new("bb", 100, 97.5m, 10, .01m), new("cc", 100, 97, 10, .01m)];
+var results = await adapter.SubmitGrid(stop.Card, Direction.Long, batch, () => true);
+Check(handler.Writes == 2 && results.Single(x => x.ClientId == "aa") is { Id: "123", Refusal: null } &&
+    results.Single(x => x.ClientId == "bb") is { Refusal: not null, Id: null } &&
+    results.Single(x => x.ClientId == "cc") is { Refusal: null, Id: null }, "batch JSON, mixed response, duplicate ID remains uncertain");
+var openGrid = await adapter.OpenGrid(stop.Card.Symbol, batch);
+Check(openGrid.Count == 1 && openGrid["aa"] is { Id: "123", Filled: 3, Value: 2.94m },
+    "bulk reconciliation ignores unrelated orders and missing levels");
+await adapter.CancelGridBatch(stop.Card.Symbol, [batch[0] with { Id = "123" }, batch[2] with { Id = "456" }]);
+Check(handler.Writes == 3, "batch DELETE uses only the requested IDs");
 
 sealed class Fixture
 {
@@ -310,6 +324,23 @@ sealed class Recorded : HttpMessageHandler
             "/api/v2/position/getPositionMode" => new { positionMode = Hedge ? 1 : 0 },
             "/api/v2/position/getMarginMode" => new { marginMode = "CROSS" },
             "/api/v2/getCrossUserLeverage" => new { leverage = "1" },
+            "/api/v1/orders" when req.Method == HttpMethod.Get && req.RequestUri.Query.Contains("symbol=XBTUSDTM&status=active") =>
+                new { totalNum = 4, items = new object[] {
+                    new { clientOid = "unrelated" },
+                    new { clientOid = "aa", symbol = "XBTUSDTM", id = "123", size = 10, price = "98",
+                        dealSize = 3, filledSize = 3, dealValue = "2.94", isActive = true }
+                } },
+            "/api/v1/orders/multi" when req.Method == HttpMethod.Post && b.GetArrayLength() == 3 &&
+                b.EnumerateArray().All(row => row.GetProperty("positionSide").GetString() == "LONG" &&
+                    row.GetProperty("side").GetString() == "buy" && row.GetProperty("postOnly").GetBoolean() &&
+                    !row.GetProperty("reduceOnly").GetBoolean()) && b[1].GetProperty("price").GetString() == "97.5" =>
+                new object[] {
+                    new { clientOid = "cc", code = "300018" },
+                    new { clientOid = "bb", code = "300003" },
+                    new { clientOid = "aa", code = "200000", orderId = "123", symbol = "XBTUSDTM" }
+                },
+            "/api/v1/orders/multi-cancel" when req.Method == HttpMethod.Delete &&
+                b.GetProperty("orderIdsList").EnumerateArray().Select(x => x.GetString()).SequenceEqual(["123", "456"]) => new { },
             "/api/v1/orders" when b.GetProperty("positionSide").GetString() == "SHORT" &&
               b.GetProperty("side").GetString() == "sell" && b.GetProperty("postOnly").GetBoolean() =>
                 new { clientOid = b.GetProperty("clientOid").GetString(), orderId = "1" },

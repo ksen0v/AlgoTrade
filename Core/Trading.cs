@@ -50,6 +50,13 @@ public sealed class Rule
     public required Parameters Config { get; set; }
     public Intent Intent { get; set; }
     public Order? Order { get; set; }
+    public GridOptions? Grid { get; set; }
+    public GridState? Basket { get; set; }
+    public GridPlan? Suggested { get; set; }
+    public int? ApprovedCount { get; set; }
+    [JsonIgnore] public bool HasOrders => Order != null || Basket?.Levels.Any(l => l.Live != null) == true;
+    [JsonIgnore] public IEnumerable<Order> ActiveOrders => Order != null ? [Order] :
+        Basket?.Levels.Select(x => x.Live).OfType<Order>() ?? [];
     public long Target { get; set; }
     public long Filled { get; set; }
     public decimal FilledValue { get; set; }
@@ -59,7 +66,7 @@ public sealed class Rule
     public DateTimeOffset? FlatSince { get; set; }
     public string Status { get; set; } = "Остановлена";
     public List<string> History { get; init; } = [];
-    [JsonIgnore] public bool Locked => Intent != Intent.Off || Order != null;
+    [JsonIgnore] public bool Locked => Intent != Intent.Off || HasOrders;
     [JsonIgnore] public string Side => Config.Side == Direction.Long ? "Лонг" : "Шорт";
     public void Log(string text)
     {
@@ -69,6 +76,9 @@ public sealed class Rule
 
     public void ResetCycle()
     {
+        Basket = null;
+        Suggested = null;
+        ApprovedCount = null;
         Target = Filled = 0;
         FilledValue = 0;
         EarlySent = Waiting = false;

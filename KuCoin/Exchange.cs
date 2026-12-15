@@ -3,7 +3,7 @@ using AlgoTrade.Core;
 
 namespace AlgoTrade.KuCoin;
 
-public sealed class Exchange(Credentials? keys = null, HttpClient? client = null) : IExchange, IDisposable
+public sealed class Exchange(Credentials? keys = null, HttpClient? client = null) : IGridExchange, IDisposable
 {
     internal const string HedgeAdvice = "Включите Hedge Mode в KuCoin Futures → Preferences → Position Mode. Сначала закройте позиции и снимите заявки.";
     private readonly Rest api = new(keys, client);
@@ -123,14 +123,65 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
         finally { changes.Release(); }
     }
 
+    private static object Payload(Card card, Direction direction, Order o) => new
+    {
+        clientOid = o.ClientId, symbol = card.Symbol, marginMode = card.Margin.ToString().ToUpperInvariant(),
+        leverage = card.Leverage, positionSide = direction.Value(), side = direction == Direction.Long ? "buy" : "sell",
+        type = "limit", size = o.Size, price = o.Price.Number(), timeInForce = "GTC", reduceOnly = false, postOnly = true
+    };
+
+    public async Task<int> FreeLevels(string symbol)
+    {
+        var active = await api.Call("/api/v1/orders?symbol=" + Uri.EscapeDataString(symbol) + "&status=active&pageSize=1");
+        return (int)Math.Clamp(100 - active.Int("totalNum"), 0, 100);
+    }
+
+    public async Task<Dictionary<string,Snapshot>> OpenGrid(string symbol, Order[] orders)
+    {
+        var open = await api.Call("/api/v1/orders?symbol=" + Uri.EscapeDataString(symbol) + "&status=active&pageSize=100");
+        var expected = orders.ToDictionary(o => o.ClientId);
+        var found = new Dictionary<string,Snapshot>();
+        foreach (var row in open.GetProperty("items").EnumerateArray())
+        {
+            var key = row.Str("clientOid");
+            if (!expected.TryGetValue(key, out var order)) continue;
+            var state = ParseOrder(row, symbol, order);
+            if (state.Active) found.Add(key, state);
+        }
+        return found;
+    }
+
+    public async Task CancelGridBatch(string symbol, Order[] orders)
+    {
+        if (orders.Length is < 2 or > 10 || orders.Any(o => string.IsNullOrWhiteSpace(o.Id)))
+            throw new ArgumentException("Expected 2–10 known orders.", nameof(orders));
+        await api.Call("/api/v1/orders/multi-cancel", "DELETE", new { orderIdsList = orders.Select(o => o.Id).ToArray() });
+    }
+
+    public async Task<Placement[]> SubmitGrid(Card card, Direction direction, Order[] orders, Func<bool> allowed)
+    {
+        if (orders.Length is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(orders));
+        if (orders.Length == 1)
+        {
+            string id = await Submit(card, direction, orders[0], allowed);
+            return [new(orders[0].ClientId, id, null)];
+        }
+        var rows = await api.Call("/api/v1/orders/multi", "POST",
+            orders.Select(o => Payload(card, direction, o)).ToArray(), allowed: allowed);
+        // KuCoin may return a mix of successful and refused orders in any order.
+        return rows.EnumerateArray().Select(row =>
+        {
+            string key = row.Str("clientOid"), id = row.Str("orderId"), code = row.Str("code");
+            if (row.Str("symbol") != "" && row.Str("symbol") != card.Symbol) return new Placement(key,null,null);
+            if (code == "200000" && id != "") return new Placement(key,id,null);
+            if (id != "" || code == "200000" || Rest.Uncertain(code, row)) return new Placement(key,null,null);
+            return new Placement(key, null, Rest.Refusal(code, row));
+        }).ToArray();
+    }
+
     public async Task<string> Submit(Card card, Direction direction, Order o, Func<bool> stillRunning)
     {
-        var result = await api.Call("/api/v1/orders", "POST", new
-        {
-            clientOid = o.ClientId, symbol = card.Symbol, marginMode = card.Margin.ToString().ToUpperInvariant(),
-            leverage = card.Leverage, positionSide = direction.Value(), side = direction == Direction.Long ? "buy" : "sell",
-            type = "limit", size = o.Size, price = o.Price.Number(), timeInForce = "GTC", reduceOnly = false, postOnly = true
-        }, allowed: stillRunning);
+        var result = await api.Call("/api/v1/orders", "POST", Payload(card, direction, o), allowed: stillRunning);
         if (result.Str("orderId").Length == 0 || result.Str("clientOid") != o.ClientId)
             throw new IOException("Confirmation");
         return result.Str("orderId");
@@ -140,6 +191,11 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
     {
         var row = await api.Call("/api/v1/orders/" +
             (order.Id == null ? "byClientOid?clientOid=" + order.ClientId : Uri.EscapeDataString(order.Id)));
+        return ParseOrder(row, symbol, order);
+    }
+
+    private static Snapshot ParseOrder(JsonElement row, string symbol, Order order)
+    {
         if (row.Str("clientOid") != order.ClientId || row.Str("symbol") != symbol ||
             row.Int("size") != order.Size || row.Num("price") != order.Price)
             throw new IOException("Order identity");
