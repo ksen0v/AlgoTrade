@@ -14,7 +14,7 @@ if (!$SkipRestore) {
 }
 dotnet publish Desktop -c Release -r win-x64 --self-contained true --no-restore -p:Version=$Version -p:DebugType=None -o $publish
 if ($LASTEXITCODE) { throw "Publish failed" }
-dotnet vpk pack --packId AlgoTrade --packTitle AlgoTrade --packAuthors ksen0v --packVersion $Version --runtime win-x64 --packDir $publish --mainExe AlgoTrade.exe --noPortable --outputDir $Output
+dotnet vpk pack --packId AlgoTrade --packTitle AlgoTrade --packAuthors ksen0v --packVersion $Version --runtime win-x64 --packDir $publish --mainExe AlgoTrade.exe --icon Desktop/AlgoTrade.ico --noPortable --outputDir $Output
 if ($LASTEXITCODE) { throw "Velopack failed" }
 $assets = Get-ChildItem -LiteralPath $Output -File | Where-Object { $_.Name -match '(Setup\.exe|\.nupkg|releases\.win\.json|^RELEASES)$' }
 if (!($assets.Name -like '*Setup.exe') -or !($assets.Name -like '*full.nupkg') -or !($assets.Name -contains 'releases.win.json')) {

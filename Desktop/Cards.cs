@@ -22,7 +22,7 @@ public partial class MainWindow
         var heading = Brand(card.Symbol,true);
         heading.ToolTip = "KuCoin Futures · " + Selected.Name;
         var body = Stack(Ends(heading, Row(settings, remove.Space(left:5), plus.Space(left:5))),
-            LabelText($"KuCoin  ·  {Selected.Name}  ·  {card.Margin}  {card.Leverage}×", 11, "muted").Space(5),
+            LabelText($"{(Selected.Name == "KuCoin Futures" ? Selected.Name : "KuCoin  ·  " + Selected.Name)}  ·  {card.Margin}  {card.Leverage}×", 11, "muted").Space(5),
             new Border { Background = ColorOf("line"), Height = 1 }.Space(9),
             LabelText("Стратегии", 12, "muted", true).Space(8));
         if (card.Rules.Count == 0) body.Children.Add(LabelText("Стратегий пока нет", 12,"muted").Space(6));

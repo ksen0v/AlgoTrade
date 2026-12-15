@@ -171,6 +171,7 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
         if (!Running || !Connected || resync) return;
         await exchange.Position(Symbol, P.Side);
         var b = await exchange.Book(Symbol);
+        var observed = Now;
         if (!Running || !Connected || resync) return;
         var o = Pricing.Calculate(c, b, P, rule.Target - rule.Filled);
         Market = o.Reference;
@@ -180,7 +181,7 @@ public sealed class Engine(Card card, Rule rule, IExchange exchange, Action save
         save(); // durable write-ahead, even if the HTTP response never arrives
         try
         {
-            o.Id = await exchange.Submit(card, P.Side, o, () => Running && Connected && !resync);
+            o.Id = await exchange.Submit(card, P.Side, o, () => Running && Connected && !resync && Now - observed < TimeSpan.FromSeconds(4));
         }
         catch (Rejected)
         {

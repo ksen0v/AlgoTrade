@@ -6,13 +6,14 @@ namespace AlgoTrade.KuCoin;
 
 // The owning dispatcher serializes feed changes with rule ticks. Private messages
 // invalidate REST snapshots. Never add a websocket match to a cumulative REST fill.
-internal sealed class Feed(Rest api, Action<string?, string?> changed) : IDisposable
+internal sealed class Feed(Rest api, Action<string?, string?> changed, bool authenticated) : IDisposable
 {
     private CancellationTokenSource? prices, account;
-    private readonly Dictionary<string, (Book Book, long Seq, long At)> books = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (Book Book, long Seq, long At)> books = new();
     private string[] watched = [];
-    private bool publicReady, privateReady;
+    private volatile bool publicReady, privateReady;
     public string? Error { get; private set; }
+    public void ForgetBook(string symbol) => books.TryRemove(symbol, out _);
 
     public bool Ready(string symbol) => privateReady && publicReady && watched.Contains(symbol);
     public Book? Latest(string symbol) => Ready(symbol) && books.TryGetValue(symbol, out var item) &&
@@ -27,7 +28,8 @@ internal sealed class Feed(Rest api, Action<string?, string?> changed) : IDispos
         publicReady = false;
         books.Clear();
         if (next.Length == 0) { Dispose(); return; }
-        if (account == null)
+        if (!authenticated) privateReady = true;
+        else if (account == null)
         {
             account = new();
             _ = Run(["/contractMarket/tradeOrders", "/contract/positionAll"], true, account.Token);
@@ -110,6 +112,8 @@ internal sealed class Feed(Rest api, Action<string?, string?> changed) : IDispos
                             else
                             {
                                 long seq = data.Int("sequence");
+                                if (Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - data.Int("ts") / 1_000_000) > 8000)
+                                    break;
                                 if (!books.TryGetValue(symbol, out var prev) || prev.Seq < seq)
                                     books[symbol] = (new(data.Num("bestBidPrice"), data.Num("bestAskPrice")),
                                         seq, Environment.TickCount64);

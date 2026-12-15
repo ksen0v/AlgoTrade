@@ -3,6 +3,7 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>AlgoTrade</AssemblyName>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <ApplicationIcon>AlgoTrade.ico</ApplicationIcon>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>

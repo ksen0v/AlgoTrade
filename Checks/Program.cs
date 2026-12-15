@@ -11,7 +11,12 @@ if (args.SequenceEqual(["--public"]))
     var btc = await market.Instrument("XBTUSDTM");
     var quote = await market.Book(btc.Symbol);
     Console.WriteLine($"{contracts.Length} contracts | {btc} | {quote}");
-    Check(contracts.Contains(contracts.Single(c => c.Symbol == btc.Symbol)) && quote.Bid > 0, "KuCoin public");
+    Check(contracts.Count(c => c.Symbol == btc.Symbol) == 1 && quote.Bid > 0, "KuCoin public");
+    market.Watch([btc.Symbol], (_,_) => { });
+    for (int i = 0; i < 80 && market.Latest(btc.Symbol) == null; i++) await Task.Delay(250);
+    var bbo = market.Latest(btc.Symbol);
+    Console.WriteLine(bbo?.ToString() ?? market.FeedError);
+    Check(bbo is { Bid: > 0 } && bbo.Ask >= bbo.Bid, "public WebSocket BBO");
     return;
 }
 
@@ -129,6 +134,42 @@ refused.Engine.Start();
 await refused.Engine.Tick();
 Check(refused.Rule.Order != null, "manual retry");
 
+var stopping = new Fixture(p);
+stopping.Engine.Start();
+await stopping.Engine.Tick();
+stopping.Engine.Stop();
+var pendingStop = JsonSerializer.Deserialize<Rule>(stopping.LastSaved)!;
+var recoveredStop = new Engine(stopping.Card, pendingStop, stopping.Api, () => { }, (_,_) => { });
+await recoveredStop.Tick(new Book(80, 90));
+Check(!pendingStop.Locked && stopping.Api.Cancels == 1 && stopping.Api.Submits == 1, "persisted stop wins on restart");
+
+var shared = new Multi();
+var card = new Card { Symbol = "XBTUSDTM" };
+var up = new Rule { Config = p };
+var down = new Rule { Config = p with { Side = Direction.Short } };
+card.Rules.AddRange([up, down]);
+var longBot = new Engine(card, up, shared, () => {}, (_,_) => {});
+var shortBot = new Engine(card, down, shared, () => {}, (_,_) => {});
+longBot.Start();
+shortBot.Start();
+await Task.WhenAll(longBot.Tick(), shortBot.Tick());
+Check(shared.Orders.Count == 2 && up.Order?.Reference == 100 && down.Order?.Reference == 101, "independent entries on one contract");
+longBot.Stop();
+await Task.WhenAll(longBot.Tick(), shortBot.Tick());
+Check(shared.Orders.Count == 1 && shared.Orders[down.Order!.ClientId] == Direction.Short && down.Locked, "scoped cancellation");
+shortBot.Detach();
+await shortBot.Tick(new Book(115, 116));
+Check(shared.Orders.Count == 1 && down.Intent == Intent.Observe, "leave active does not reprice");
+
+var hold = new Fixture(p);
+hold.Engine.Start();
+await hold.Engine.Tick();
+hold.Api.Hold = true;
+await hold.Engine.Tick(new Book(110, 111));
+hold.Clock.Step();
+await hold.Engine.Tick(new Book(119, 120));
+Check(hold.Api.Submits == 1 && hold.Api.Cancels == 2, "no replacement while cancel pending");
+
 var handler = new Recorded();
 using var adapter = new Exchange(new Credentials { Key = "sample", Secret = "sample", Passphrase = "sample" }, new HttpClient(handler));
 var account = await adapter.Verify();
@@ -201,6 +242,27 @@ sealed class Fake : IExchange
         Cancels++;
         OnCancel?.Invoke();
         active = Hold;
+        return Task.CompletedTask;
+    }
+}
+sealed class Multi : IExchange
+{
+    public readonly Dictionary<string,Direction> Orders = [];
+    public bool Ready(string symbol) => true;
+    public Task<Book> Book(string symbol) => Task.FromResult(new Book(100, 101));
+    public Task<Contract> Instrument(string symbol) => Task.FromResult(new Contract(symbol,.1m,1,.01m,0,0,125,true,100000));
+    public Task Prepare(Card c, bool allowChanges) => Task.CompletedTask;
+    public Task<long> Position(string symbol, Direction side) => Task.FromResult(0L);
+    public Task<string> Submit(Card c, Direction side, Order order, Func<bool> allowed)
+    {
+        Orders.Add(order.ClientId,side);
+        return Task.FromResult(order.ClientId);
+    }
+    public Task<Snapshot> Lookup(string symbol, Order order) =>
+        Task.FromResult(new Snapshot(order.ClientId,0,0,Orders.ContainsKey(order.ClientId)));
+    public Task Cancel(string symbol, Order order)
+    {
+        Orders.Remove(order.ClientId);
         return Task.CompletedTask;
     }
 }

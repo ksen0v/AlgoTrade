@@ -44,7 +44,8 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
         await Gate.WaitAsync();
         try
         {
-            while (Interlocked.Read(ref resume) - Environment.TickCount64 is long ms && ms > 0)
+            long ms;
+            while ((ms = Interlocked.Read(ref resume) - Environment.TickCount64) > 0)
                 await Task.Delay((int)Math.Min(ms, 30000));
             Interlocked.Exchange(ref resume, Environment.TickCount64 + 125);
         }

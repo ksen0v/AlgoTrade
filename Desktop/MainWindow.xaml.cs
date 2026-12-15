@@ -72,6 +72,13 @@ public partial class MainWindow : Window
         };
     }
 
+    internal void Freeze()
+    {
+        timer.Stop();
+        foreach (var p in data.Profiles) p.Api?.Dispose();
+        IsEnabled = false;
+    }
+
     private void Resize()
     {
         ClosePopup();
@@ -107,6 +114,12 @@ public partial class MainWindow : Window
             HorizontalOffset = below ? 0 : 6, VerticalOffset = below ? 5 : 0,
             Child = new ScrollViewer { FontFamily = FontFamily, FontSize = 14, Content = content, MaxHeight = SystemParameters.WorkArea.Height - 30,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
+        content.SizeChanged += (_, e) =>
+        {
+            if (below || floating?.PlacementTarget != anchor || !anchor.IsLoaded) return;
+            var at = anchor.TranslatePoint(new Point(anchor.ActualWidth,0), this);
+            floating.HorizontalOffset = Math.Min(6, ActualWidth - at.X - e.NewSize.Width - 10);
+        };
         floating.Child.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) ClosePopup(); };
         floating.IsOpen = true;
     }

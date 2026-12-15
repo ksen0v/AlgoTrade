@@ -11,7 +11,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
     private Feed? feed;
     public void Watch(IEnumerable<string> symbols, Action<string?, string?> changed)
     {
-        feed ??= new Feed(api, changed);
+        feed ??= new Feed(api, changed, keys != null);
         feed.Watch(symbols);
     }
     public bool Ready(string symbol) => feed?.Ready(symbol) == true;
@@ -52,6 +52,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
     {
         var b = await api.Call("/api/v1/ticker?symbol=" + Uri.EscapeDataString(symbol), auth: false);
         if (b.Str("symbol") != symbol) throw new IOException("Ticker");
+        feed?.ForgetBook(symbol);
         return new(b.Num("bestBidPrice"), b.Num("bestAskPrice"));
     }
 
@@ -115,7 +116,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
             if (card.Margin == Margin.Cross && await Cross() != card.Leverage)
             {
                 await EnsureIdle();
-                await api.Call("/api/v2/changeCrossUserLeverage", "POST", new { symbol, leverage = card.Leverage.ToString() });
+                await api.Call("/api/v2/changeCrossUserLeverage", "POST", new { symbol, leverage = card.Leverage.ToString(System.Globalization.CultureInfo.InvariantCulture) });
                 if (await Cross() != card.Leverage) throw new Rejected("Плечо Cross не подтверждено.");
             }
         }

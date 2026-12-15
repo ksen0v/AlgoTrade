@@ -96,6 +96,7 @@ internal static class Program
         app.DispatcherUnhandledException += (_, e) =>
         {
             e.Handled = true;
+            if (app.MainWindow is MainWindow main) main.Freeze();
             MessageBox.Show((e.Exception is StorageFailure ? "Ошибка сохранения состояния." : "Непредвиденная ошибка.") +
                 " Работа остановлена. Проверьте оставшиеся заявки на KuCoin.", "AlgoTrade", MessageBoxButton.OK, MessageBoxImage.Error);
             app.Shutdown(1);

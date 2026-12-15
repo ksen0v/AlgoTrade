@@ -11,6 +11,15 @@ public partial class MainWindow
         var root = Stack();
         var dialog = Dialog(this,"Настройки",570,root);
         var page = Stack();
+        var refreshState = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        string last = "";
+        string States() => string.Join("|", data.Profiles.Select(p => p.State + p.Active));
+        refreshState.Tick += (_,_) =>
+        {
+            if (page.Tag is true && root.IsEnabled && States() != last) Connections();
+        };
+        dialog.Closed += (_,_) => refreshState.Stop();
+        refreshState.Start();
         var tabs = Row();
         root.Children.Add(tabs);
         root.Children.Add(page.Space(15));
@@ -22,6 +31,7 @@ public partial class MainWindow
                 foreach (Button b in tabs.Children) b.BorderBrush = ColorOf("line");
                 button.BorderBrush = ColorOf("accent");
                 page.Children.Clear();
+                page.Tag = false;
                 build();
             }).Space(right:5);
             tabs.Children.Add(button);
@@ -30,6 +40,8 @@ public partial class MainWindow
         void Connections()
         {
             page.Children.Clear();
+            page.Tag = true;
+            last = States();
             page.Children.Add(LabelText("Подключения",17,"ink",true));
             foreach (var p in data.Profiles.Where(p => p.Keys != null))
             {
@@ -85,6 +97,7 @@ public partial class MainWindow
         void EditProfile(Profile? current)
         {
             page.Children.Clear();
+            page.Tag = false;
             var name = new TextBox { Text = current?.Name ?? "KuCoin Futures", MaxLength = 24 };
             var key = new PasswordBox { MaxLength = 256 };
             var secret = new PasswordBox { MaxLength = 256 };
@@ -112,8 +125,6 @@ public partial class MainWindow
                     if (!dialog.IsVisible) { api.Dispose(); return; }
                     if (current != null && current.Uid != account.Uid)
                         throw new Rejected("Для другого аккаунта добавьте отдельное подключение.");
-                    if (data.Profiles.Any(p => p != current && p.Uid == account.Uid))
-                        throw new Rejected("Аккаунт уже подключён. Измените существующий профиль.");
                     var p = current ?? data.Profiles.FirstOrDefault(x => x.Keys == null) ?? new Profile();
                     if (p.Cards.Any(c => c.Rules.Any(r => engines.GetValueOrDefault(r)?.Busy == true)))
                         throw new Rejected("Дождитесь окончания сверки и повторите.");

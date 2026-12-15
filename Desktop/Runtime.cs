@@ -150,6 +150,13 @@ public partial class MainWindow
         if (!Confirm($"Запустить реальную торговлю?\n\n{p.Name} · {c.Symbol} · {r.Side} · {Num(config.Notional)} USDT\n" +
             $"KuCoin применит {c.Margin} и плечо {c.Leverage}× к контракту. Отступ {Num(config.Offset)}%.{caution}\n" +
             "Активное правило продолжит работу в трее и после восстановления связи или сбоя.")) return;
+        if (data.Profiles.Where(other => other != p && other.Uid == p.Uid)
+            .SelectMany(other => other.Cards).Any(other => other.Symbol == c.Symbol &&
+                (other.Margin != c.Margin || other.Leverage != c.Leverage) && other.Rules.Any(rule => rule.Locked)))
+        {
+            MessageBox.Show(this, "В другом профиле этого аккаунта уже работает правило с иным плечом или режимом маржи.", "AlgoTrade");
+            return;
+        }
         if (!draining && !r.Locked) GetEngine(p,c,r).Start();
         Refresh();
     }
