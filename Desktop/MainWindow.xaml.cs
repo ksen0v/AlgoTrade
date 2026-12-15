@@ -11,7 +11,7 @@ public partial class MainWindow : Window
     private readonly Workspace data;
     private readonly Exchange market = new();
     private Profile Selected => data.Profiles[data.Selected];
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(240) };
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private readonly Forms.NotifyIcon tray = new();
     private readonly Dictionary<Rule, Engine> engines = [];
     private readonly List<Action> refresh = [];

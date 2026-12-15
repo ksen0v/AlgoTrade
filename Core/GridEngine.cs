@@ -7,7 +7,7 @@ public sealed partial class Engine
 
     public void ApproveGrid()
     {
-        if (Busy || !Running || rule.HasOrders || rule.Suggested is not { } plan) return;
+        if (Busy || !Running || rule.HasEntries && rule.Basket?.Rolling != true || rule.Suggested is not { } plan) return;
         rule.ApprovedCount = plan.Levels.Length;
         rule.Suggested = null;
         rule.Status = "Пересчёт сетки";
@@ -21,19 +21,19 @@ public sealed partial class Engine
         var basket = rule.Basket;
         // A crash can leave the final fill persisted just before the completion marker.
         if (basket != null && CompleteGrid(basket)) return;
-        if (Stopping || Running && basket?.Replacing == true && rule.HasOrders)
+        if (Stopping || Running && (basket?.Replacing == true && rule.HasEntries || basket?.Rolling == true && rule.Entries.Any(x => x.Canceling)))
         {
             if (basket != null) await CancelGrid(basket);
-            if (Stopping && !rule.HasOrders) End("Остановлена");
+            if (Stopping && !rule.HasEntries) End("Остановлена");
             return;
         }
         if (rule.Intent == Intent.Observe)
         {
             if (basket != null) await ReadGrid(basket);
-            if (!rule.HasOrders && rule.Locked) End("Остановлена");
+            if (!rule.HasEntries && rule.Locked) End("Остановлена");
             return;
         }
-        if (!Running || rule.Suggested != null) return;
+        if (!Running || rule.Suggested != null && !rule.HasEntries) return;
         if (!Connected) { Pause(); return; }
 
         if (basket == null || basket.Replacing)
@@ -48,10 +48,20 @@ public sealed partial class Engine
         if (!await ReadGrid(basket, recovering) || !Running || !Connected || resync) return;
         if (recovering)
         {
-            await exchange.Position(Symbol, P.Side);
+            await exchange.Position(Symbol, P.Side, card.OneWay);
             if (!Running || !Connected || resync) return;
         }
 
+        if (rule.Suggested != null)
+        {
+            rule.Status = "Нужно подтверждение";
+            return;
+        }
+        if (basket.Rolling)
+        {
+            await RollGrid(grid, basket);
+            return;
+        }
         var pending = basket.Levels.Where(s => s.Live == null && s.Remaining > 0 && s.NextAttempt <= Now).ToArray();
         // Refresh after a slow reconciliation or before retrying previously rejected levels.
         if (pending.Length != 0 || recovering || Now - readStarted > TimeSpan.FromSeconds(1) || quote == null && Now >= nextBook)
@@ -66,15 +76,29 @@ public sealed partial class Engine
             nextBook = Now.AddSeconds(5);
         }
         if (!Running || !Connected || resync) return;
-        if (quote != null && Math.Abs(quote.Reference(P.Side) - basket.Reference) * 100 >= P.Threshold * basket.Reference)
+        bool readyToRelay = basket.Relaying && (rule.Entries.Count() >= 2 ||
+            basket.Levels.Count(s => s.Remaining > 0) == 1);
+        if (readyToRelay && quote == null) quote = await exchange.FreshBook(Symbol);
+        if (!Running || !Connected || resync) return;
+        if (quote != null && (readyToRelay ||
+            !basket.Relaying && Math.Abs(quote.Reference(P.Side) - basket.Reference) * 100 >= P.Threshold * basket.Reference))
         {
-            basket.Replacing = true;
-            rule.Status = "Перестановка";
-            rule.Log("Снятие сетки перед перестановкой");
-            foreach (var order in rule.ActiveOrders) order.Canceling = true;
+            if (basket.Levels.Any(s => s.Remaining > 0 && !GridPlan.InBand(s.Level.Price, quote, P, grid)))
+            {
+                await PrepareMove();
+                if (!Running || !Connected || resync) return;
+                quote = await exchange.FreshBook(Symbol);
+                if (!Running || !Connected || resync) return;
+                if (!basket.Relaying && Math.Abs(quote.Reference(P.Side)-basket.Reference) * 100 < P.Threshold*basket.Reference)
+                    return;
+                basket.Rolling = true;
+                await RemoveEdges(basket, quote, grid);
+                if (Running && Connected && !resync && !basket.Finished && !rule.Entries.Any(x => x.Canceling))
+                    await RollGrid(grid,basket);
+                return;
+            }
+            rule.Basket = basket = basket with { Reference = quote.Reference(P.Side), Relaying = false };
             save();
-            await CancelGrid(basket);
-            return;
         }
         if (pending.Length > 0) await SendLevels(basket, pending);
         else ShowGridStatus(basket);
@@ -82,7 +106,7 @@ public sealed partial class Engine
 
     private async Task PlanGrid(GridOptions grid, GridState? prior)
     {
-        if (rule.HasOrders) throw new IOException("Previous grid still open");
+        if (rule.HasEntries) throw new IOException("Previous grid still open");
         resync = false;
         bool Safe() => Running && Connected && !resync;
         var c = await exchange.Instrument(Symbol);
@@ -124,8 +148,10 @@ public sealed partial class Engine
         await exchange.Prepare(card, configure);
         configure = false;
         if (!Safe()) return;
-        await exchange.Position(Symbol, P.Side);
-        var b = await exchange.Book(Symbol);
+        await exchange.Position(Symbol, P.Side, card.OneWay);
+        if (!Safe()) return;
+        Remember(c);
+        var b = await exchange.FreshBook(Symbol);
         if (!Safe() || MakePlan(b) is not { } plan) return;
 
         if (replenish)
@@ -204,6 +230,7 @@ public sealed partial class Engine
                 }
                 else unknown = true; // Keep original clientOid and never optimistically resubmit.
             }
+            if (chunk.All(s => s.Live?.Id != null)) ReportDelay(ref moveStarted,"Сетка");
             ShowGridStatus(basket);
             save();
             if (unknown) { Pause("Сверка clientOid"); break; }
@@ -253,7 +280,7 @@ public sealed partial class Engine
     private async Task CancelGrid(GridState basket)
     {
         bool CanCancel() => Stopping || Running && Connected;
-        var due = basket.Levels.Where(s => s.Live != null && Now >= s.NextAttempt).ToArray();
+        var due = basket.Levels.Where(s => s.Live != null && (Stopping || s.Live.Canceling) && Now >= s.NextAttempt).ToArray();
         var requested = new HashSet<string>();
         // Prioritize taking known orders off the book. A batch ACK alone is never terminal.
         foreach (var group in due.Select(s => s.Live!).Where(o => o.Id != null && o.Attempts == 0).Chunk(10))
@@ -287,14 +314,14 @@ public sealed partial class Engine
             catch (Exception e) when (e is not StorageFailure) { resync = true; }
             order.Attempts++;
             s.Error = $"Снятие не подтверждено · {order.Attempts}";
-            s.NextAttempt = Now.AddSeconds(Math.Min(15, order.Attempts * 2));
+            s.NextAttempt = RetryCancel(order.Attempts);
             save();
             if (order.Attempts == 3)
                 alert($"Уровень {s.Level.Index+1} · три попытки снятия без подтверждения. Повторяю.", true);
         }
         if (CompleteGrid(basket)) return;
-        if (rule.HasOrders)
-            rule.Status = $"Снятие · осталось {rule.ActiveOrders.Count()}";
+        if (rule.Entries.Any(o => o.Canceling))
+            rule.Status = $"Снятие · осталось {rule.Entries.Count(o => o.Canceling)}";
         else if (Stopping) End("Остановлена");
         else if (Running) rule.Status = "Пересчёт сетки";
     }
@@ -311,6 +338,7 @@ public sealed partial class Engine
         slot.Error = null;
         var delta = state.Filled - o.Seen;
         if (delta > 0) rule.Log($"Уровень {slot.Level.Index+1} · исполнено +{delta} контр.");
+        RecordEntry(delta,state.Value - o.SeenValue);
         slot.Executed += delta;
         rule.Filled += delta;
         rule.FilledValue += state.Value - o.SeenValue;
@@ -319,7 +347,7 @@ public sealed partial class Engine
         if (!state.Active)
         {
             slot.Live = null;
-            if (slot.Remaining > 0 && !basket.Replacing && Running)
+            if (slot.Remaining > 0 && !o.Canceling && !basket.Replacing && Running)
             {
                 // Unexpected cancellation could be manual. Do not reverse a user's manual action.
                 rule.Intent = Intent.Observe;
@@ -336,12 +364,10 @@ public sealed partial class Engine
 
     private bool CompleteGrid(GridState basket)
     {
-        if (rule.HasOrders || basket.Finished || basket.Levels.Any(s => s.Remaining > 0)) return false;
+        if (rule.HasEntries || basket.Finished || basket.Levels.Any(s => s.Remaining > 0)) return false;
         basket.Finished = true;
-        rule.Waiting = Running && P.Repeat;
-        rule.FlatSince = null;
-        if (!rule.Waiting) rule.Intent = Intent.Off;
-        rule.Status = rule.Waiting ? "Ждём закрытия" : "Исполнена";
+        rule.Suggested = null;
+        FinishEntries();
         rule.Log("Все уровни сетки исполнены");
         nextPoll = Now.AddSeconds(2);
         dirty = false;

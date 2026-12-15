@@ -25,6 +25,8 @@ public sealed class GridSlot
 public sealed record GridState(decimal Reference, decimal Multiplier, GridSlot[] Levels)
 {
     public bool Replacing { get; set; }
+    public bool Rolling { get; set; }
+    public bool Relaying { get; set; }
     public bool Finished { get; set; }
 }
 
@@ -39,7 +41,7 @@ public interface IGridExchange : IExchange
 
 public sealed record GridLevel(int Index, decimal Price, long Size, decimal Value);
 
-public sealed record GridPlan(decimal Reference, decimal Budget, GridLevel[] Levels)
+public sealed partial record GridPlan(decimal Reference, decimal Budget, GridLevel[] Levels)
 {
     public decimal Actual => Levels.Sum(level => level.Value);
     public decimal Unallocated => Budget - Actual;
@@ -91,7 +93,12 @@ public sealed record GridPlan(decimal Reference, decimal Budget, GridLevel[] Lev
     {
         if (budget <= 0) throw new Rejected("Номинал сетки должен быть положительным.");
         var prices = Prices(contract, book, side, near, far, count);
-        var reference = book.Reference(side);
+        return Allocate(contract, book.Reference(side), prices, budget);
+    }
+
+    private static GridPlan Allocate(Contract contract, decimal reference, decimal[] prices, decimal budget)
+    {
+        int count = prices.Length;
         var costs = prices.Select(price => price * contract.Lot * contract.Multiplier).ToArray();
         var minimum = costs.Sum();
         if (budget < minimum)

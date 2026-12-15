@@ -88,7 +88,7 @@ public partial class MainWindow
             }
             if (data.Profiles.All(p => p.Keys == null)) page.Children.Add(LabelText("Подключений пока нет",13,"muted").Space(13));
             page.Children.Add(Btn("+   Добавить подключение", () => EditProfile(null)).Space(12));
-            page.Children.Add(LabelText("KuCoin Futures · Classic. Для входа нужен Hedge Mode. В KuCoin откройте Preferences → Position Mode после закрытия позиций и снятия активных заявок.",12,"muted").Space(12));
+            page.Children.Add(LabelText("KuCoin Futures · Classic. One-Way объединяет сделки в одну позицию, Hedge ведёт лонг и шорт отдельно. Режим задаётся в KuCoin → Preferences → Position Mode.",12,"muted").Space(12));
             var quit = Btn("Выйти из AlgoTrade", () => { dialog.Close(); ExitPrompt(); });
             quit.HorizontalAlignment = HorizontalAlignment.Right;
             page.Children.Add(quit.Space(16));
@@ -136,7 +136,7 @@ public partial class MainWindow
                     p.Name = label;
                     p.Enabled = p.Verified = true;
                     p.Hedge = account.Hedge;
-                    p.State = account.Hedge ? "Подключено · Classic · Hedge" : "Подключено · требуется Hedge Mode";
+                    p.State = account.Hedge ? "Подключено · Classic · Hedge" : "Подключено · Classic · One-Way";
                     data.Selected = data.Profiles.IndexOf(p);
                     vault.Save();
                     Render();

@@ -70,11 +70,9 @@ await engine.Tick(new(100.3m, 101));
 engine.Invalidate();
 await engine.Tick(new(100.4m, 101));
 Check(r.Filled == 30 && fixture.Alerts == 1 && api.Cancels == 0, "replayed partial, one early alert");
-api.OnCancel = () => api.Fill = 40;
+api.OnCancel = () => { api.Fill = 40; api.Quote = new(101,102); };
 await engine.Tick(new(100.5m, 101));
-Check(api.Submits == 1 && r.Order == null && r.Filled == 40, "cancel race at cumulative threshold");
-api.Quote = new(101, 102);
-await engine.Tick();
+Check(api.Submits == 2 && r.Order != null && r.Filled == 40, "same tick replacement after confirmed cancel and late fill");
 Check(r.Order?.Size == 60 && r.Order.Reference == 101, "reprice remaining contracts using new BBO");
 api.Fill = 60;
 await engine.Tick();
@@ -206,7 +204,7 @@ handler.Classic = false;
 try { await adapter.Verify(); throw new Exception(); } catch (Rejected) { Check(handler.Writes == 0, "UTA blocked"); }
 handler.Classic = true;
 handler.Hedge = false;
-try { await adapter.Prepare(stop.Card, true); throw new Exception(); } catch (Rejected) { Check(handler.Writes == 0, "one-way blocked"); }
+try { await adapter.Prepare(stop.Card, true); throw new Exception(); } catch (Rejected) { Check(handler.Writes == 0, "unexpected switch from Hedge to One-Way blocked"); }
 handler.Hedge = true;
 await adapter.Prepare(stop.Card, true);
 await adapter.Submit(stop.Card, Direction.Short, sell, () => true);
@@ -223,6 +221,20 @@ Check(openGrid.Count == 1 && openGrid["aa"] is { Id: "123", Filled: 3, Value: 2.
     "bulk reconciliation ignores unrelated orders and missing levels");
 await adapter.CancelGridBatch(stop.Card.Symbol, [batch[0] with { Id = "123" }, batch[2] with { Id = "456" }]);
 Check(handler.Writes == 3, "batch DELETE uses only the requested IDs");
+var closeLong = new Order("close-long",101,101,2,.01m) { ExitSide = Direction.Long };
+await adapter.Submit(stop.Card,Direction.Long,closeLong,() => true);
+Check(handler.Writes == 4, "Hedge close sells LONG with reduceOnly and postOnly");
+handler.Hedge = false;
+var netCard = new Card { Symbol = "XBTUSDTM", OneWay = true };
+await adapter.Prepare(netCard,true);
+await adapter.Submit(netCard,Direction.Short,sell,() => true);
+Check(handler.Writes == 5 && await adapter.Position(netCard.Symbol,Direction.Short,true) == 7 &&
+    await adapter.Position(netCard.Symbol,Direction.Long,true) == 0, "One-Way signed net position and BOTH entry can reverse");
+var closeShort = new Order("close-short",0,0,3,.01m) { ExitSide = Direction.Short, NetPosition = true };
+await adapter.Submit(netCard,Direction.Short,closeShort,() => true);
+Check(handler.Writes == 6, "One-Way market buy reduces short with no limit price");
+var response = await adapter.Lookup(netCard.Symbol,closeShort);
+Check(response is { Active: false, Filled: 3 }, "market execution confirms by clientOid with no quoted price");
 
 sealed class Fixture
 {
@@ -261,7 +273,7 @@ sealed class Fake : IExchange
     public Task<Book> Book(string symbol) => Task.FromResult(Quote);
     public Task<Contract> Instrument(string symbol) => Task.FromResult(new Contract(symbol,.1m,1,.01m,0,0,125,true,100000));
     public Task Prepare(Card c, bool allowChanges) => Delayed?.Task ?? Task.CompletedTask;
-    public Task<long> Position(string symbol, Direction side) => Task.FromResult(Qty);
+    public Task<long> Position(string symbol, Direction side, bool oneWay = false) => Task.FromResult(Qty);
     public Task<string> Submit(Card card, Direction direction, Order o, Func<bool> allowed)
     {
         if (active || !allowed() || !Saved().Contains(o.ClientId)) throw new InvalidOperationException();
@@ -292,7 +304,7 @@ sealed class Multi : IExchange
     public Task<Book> Book(string symbol) => Task.FromResult(new Book(100, 101));
     public Task<Contract> Instrument(string symbol) => Task.FromResult(new Contract(symbol,.1m,1,.01m,0,0,125,true,100000));
     public Task Prepare(Card c, bool allowChanges) => Task.CompletedTask;
-    public Task<long> Position(string symbol, Direction side) => Task.FromResult(0L);
+    public Task<long> Position(string symbol, Direction side, bool oneWay = false) => Task.FromResult(0L);
     public Task<string> Submit(Card c, Direction side, Order order, Func<bool> allowed)
     {
         Orders.Add(order.ClientId,side);
@@ -341,7 +353,19 @@ sealed class Recorded : HttpMessageHandler
                 },
             "/api/v1/orders/multi-cancel" when req.Method == HttpMethod.Delete &&
                 b.GetProperty("orderIdsList").EnumerateArray().Select(x => x.GetString()).SequenceEqual(["123", "456"]) => new { },
-            "/api/v1/orders" when b.GetProperty("positionSide").GetString() == "SHORT" &&
+            "/api/v2/position" => new[] { new { symbol = "XBTUSDTM", positionSide = "BOTH", currentQty = -7 } },
+            "/api/v1/orders/byClientOid" => new { id = "3", clientOid = "close-short", symbol = "XBTUSDTM",
+                positionSide = "BOTH", side = "buy", type = "market", size = 3, dealSize = 3, dealValue = "3", isActive = false, status = "done" },
+            "/api/v1/orders" when b.GetProperty("reduceOnly").GetBoolean() &&
+                b.GetProperty("positionSide").GetString() == "LONG" && b.GetProperty("side").GetString() == "sell" &&
+                b.GetProperty("postOnly").GetBoolean() && b.GetProperty("price").GetString() == "101" =>
+                new { clientOid = "close-long", orderId = "2" },
+            "/api/v1/orders" when b.GetProperty("positionSide").GetString() == "BOTH" && b.GetProperty("reduceOnly").GetBoolean() &&
+                b.GetProperty("side").GetString() == "buy" && b.GetProperty("type").GetString() == "market" &&
+                !b.TryGetProperty("price",out _) && !b.TryGetProperty("postOnly",out _) =>
+                new { clientOid = "close-short", orderId = "3" },
+            "/api/v1/orders" when b.GetProperty("positionSide").GetString() == (Hedge ? "SHORT" : "BOTH") &&
+              !b.GetProperty("reduceOnly").GetBoolean() &&
               b.GetProperty("side").GetString() == "sell" && b.GetProperty("postOnly").GetBoolean() =>
                 new { clientOid = b.GetProperty("clientOid").GetString(), orderId = "1" },
             _ => throw new Exception("Unexpected API call")

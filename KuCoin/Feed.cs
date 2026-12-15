@@ -10,14 +10,23 @@ internal sealed class Feed(Rest api, Action<string?, string?> changed, bool auth
 {
     private CancellationTokenSource? prices, account;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (Book Book, long Seq, long At)> books = new();
+    private readonly Dictionary<string,JsonElement> cancelled = [];
+    // Only the terminal cancellation with no new fills can supply a complete snapshot.
+    // A changed quantity also requires the cumulative dealValue returned by REST.
+    public Snapshot? Terminal(string symbol, Order order)
+    {
+        if (order.Id == null || !cancelled.Remove(order.Id, out var row)) return null;
+        return Exchange.ConfirmedCancel(row,symbol,order);
+    }
+
     private string[] watched = [];
     private volatile bool publicReady, privateReady;
     public string? Error { get; private set; }
     public void ForgetBook(string symbol) => books.TryRemove(symbol, out _);
 
     public bool Ready(string symbol) => privateReady && publicReady && watched.Contains(symbol);
-    public Book? Latest(string symbol) => Ready(symbol) && books.TryGetValue(symbol, out var item) &&
-        Environment.TickCount64 - item.At < 3500 ? item.Book : null;
+    public Book? Latest(string symbol, int maxAge = 3500) => Ready(symbol) && books.TryGetValue(symbol, out var item) &&
+        Environment.TickCount64 - item.At < maxAge ? item.Book : null;
 
     public void Watch(IEnumerable<string> symbols)
     {
@@ -108,7 +117,16 @@ internal sealed class Feed(Rest api, Action<string?, string?> changed, bool auth
                         case "message":
                             var data = msg.GetProperty("data");
                             string symbol = data.Str("symbol");
-                            if (auth) changed(symbol, data.Str("orderId"));
+                            if (auth)
+                            {
+                                string id = data.Str("orderId");
+                                if (id.Length > 0 && data.Str("type") == "canceled" && data.Str("status") == "done")
+                                {
+                                    if (cancelled.Count >= 512) cancelled.Remove(cancelled.Keys.First());
+                                    cancelled[id] = data.Clone();
+                                }
+                                changed(symbol,id);
+                            }
                             else
                             {
                                 long seq = data.Int("sequence");

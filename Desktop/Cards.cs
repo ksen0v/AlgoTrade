@@ -108,6 +108,7 @@ public partial class MainWindow
             if (log.Visibility == Visibility.Visible) log.Text = string.Join("\n\n",r.History);
         });
         if (r.Grid != null) AddGridLevels(body, r, details, limit, size, filled);
+        if (r.Exit != null) AddExitView(body,r,r.Exit);
         return Box(body,"panel",9).Space(8);
     }
 
@@ -152,6 +153,7 @@ public partial class MainWindow
         var threshold = new TextBox { Text = Num(p.Threshold) };
         var notify = new TextBox { Text = p.Early is decimal n ? Num(n) : "" };
         var repeat = new CheckBox { Content = "Повтор после закрытия позиции", IsChecked = p.Repeat };
+        var after = ExitEditor(r?.Exit);
         var warning = LabelText("Каждое частичное исполнение запускает новый полный номинал. Позиция может расти без ограничения.",12,"pink").Space(6);
         var error = LabelText("",12,"red").Space(6);
         var save = Btn("Готово", () =>
@@ -162,8 +164,9 @@ public partial class MainWindow
                     Parse(threshold), fresh ? Partial.NewOrder : Partial.Remainder, repeat.IsChecked == true,
                     string.IsNullOrWhiteSpace(notify.Text) ? null : Parse(notify));
                 config.Validate();
-                if (r == null) c.Rules.Add(new() { Config = config });
-                else if (!r.Locked) { r.Config = config; r.ResetCycle(); r.PreviousValue = 0; r.Status = "Остановлена"; }
+                var exit = after.Read();
+                if (r == null) c.Rules.Add(new() { Config = config, Exit = exit });
+                else if (!r.Locked) { r.Config = config; r.Exit = exit; r.ResetCycle(); r.PreviousValue = 0; r.Status = "Остановлена"; }
                 vault.Save();
                 Render();
             }
@@ -179,7 +182,7 @@ public partial class MainWindow
             {
                 fresh = value;
                 warning.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-            }),warning,repeat,Field("Ранний сигнал, %  ·  необязательно",notify),error,save.Space(5));
+            }),warning,after.Panel,repeat,Field("Ранний сигнал, %  ·  необязательно",notify),error,save.Space(5));
         var box = Box(panel,"surface",14,11);
         box.Width = 346;
         box.BorderBrush = ColorOf("muted");

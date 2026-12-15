@@ -5,6 +5,7 @@ internal static class GridChecks
 {
     internal static async Task Run(Action<bool,string> check)
     {
+        await ChainChecks.Run(check);
         foreach (var mode in Enum.GetValues<GridPartial>())
         {
             var t = new GridTest(mode);
@@ -23,20 +24,20 @@ internal static class GridChecks
                 $"{mode}: total fills, early alert and cumulative anchor");
             t.Exchange.Hold = legs[3].Live!.ClientId;
             await t.Tick(100.5m);
-            check(t.Exchange.Cancels == 4 && t.Exchange.Open.Count == 1 && t.Exchange.Batches.Count == 1,
+            check(t.Exchange.Cancels == 2 && t.Exchange.Open.Count == 3 && t.Exchange.Batches.Count == 1,
                 $"{mode}: replacement blocked until last terminal ACK");
             t.Exchange.Hold = null;
             t.Clock.Step();
-            await t.Tick(101);
-            await t.Tick(99);
+            await t.Tick(100.5m);
+            await t.Tick(100.5m);
             var current = t.Rule.Basket!;
-            var amount = current.Levels.Sum(s => s.Level.Value);
-            check(current.Reference == 99 && t.Exchange.Batches.Count == 2 && mode switch
+            var amount = current.Levels.Sum(s => s.Remaining * s.Level.Price * current.Multiplier);
+            check(current.Reference == 100.5m && t.Exchange.Batches.Count == 2 && mode switch
             {
-                GridPartial.Keep => current.Levels.Length == 4 && current.Levels[0].Level.Index == 1 &&
-                    current.Levels[0].Level.Size == second.Size - second.Size / 2 && amount + paid <= 100,
+                GridPartial.Keep => current.Levels.Length == 4 && current.Levels.Any(s => s.Live?.ClientId == second.ClientId &&
+                    s.Remaining == second.Size - second.Size / 2) && amount + paid <= 100,
                 GridPartial.Redistribute => current.Levels.Length == 5 && amount + paid is > 99.8m and <= 100 &&
-                    current.Levels.All(s => Math.Abs(s.Level.Value - (100-paid)/5) < .1m),
+                    current.Levels.Count(s => s.Live?.ClientId == second.ClientId) == 1,
                 _ => current.Levels.Length == 5 && amount is > 99.8m and <= 100 && t.Rule.PreviousValue == paid
             }, $"{mode}: rebase with fresh prices and correct remaining nominal");
         }
@@ -99,7 +100,8 @@ internal static class GridChecks
         var complete = new GridTest(GridPartial.Refill);
         await complete.Start();
         complete.Exchange.FillOnCancel = true;
-        await complete.Tick(99.5m);
+        foreach (var o in complete.Rule.ActiveOrders.Skip(1).ToArray()) complete.Exchange.Fill(o,o.Size);
+        await complete.Tick(98.5m);
         await complete.Tick(98);
         check(!complete.Rule.Locked && complete.Rule.Status == "Исполнена" && complete.Alerts.Count == 2 &&
             complete.Exchange.Batches.Count == 1, "full grid filled during cancellation, no refill");
@@ -179,7 +181,7 @@ internal static class GridChecks
         await shortGrid.Tick(90,101);
         check(shortGrid.Exchange.Cancels == 0, "short grid ignores bid");
         await shortGrid.Tick(90,100.49m);
-        check(shortGrid.Exchange.Cancels == 5, "short grid reprices on ask");
+        check(shortGrid.Exchange.Cancels == 3, "short grid reprices only edges on ask");
 
         var legacy = JsonSerializer.Deserialize<Rule>(@"{""Config"":{""Side"":0,""Notional"":100,""Offset"":0.2,""Threshold"":0.5}}")!;
         check(legacy.Grid == null && !legacy.Locked, "legacy settings remain single-order rules");
@@ -193,7 +195,7 @@ internal sealed class GridTest
     public readonly List<string> Alerts = [];
     public Rule Rule;
     public Engine Engine;
-    private readonly Card card = new() { Symbol = "TESTUSDTM" };
+    public readonly Card card = new() { Symbol = "TESTUSDTM" };
     private string saved = "", lastFill = "";
     private void Save()
     {
@@ -264,8 +266,22 @@ internal sealed class GridFake : IGridExchange
     public Task<Book> Book(string symbol) => Task.FromResult(Quote);
     public Task<Contract> Instrument(string symbol) => Task.FromResult(Contract);
     public Task Prepare(Card c, bool allowChanges) => Task.CompletedTask;
-    public Task<long> Position(string symbol, Direction side) => Task.FromResult(Qty);
-    public Task<string> Submit(Card c, Direction side, Order order, Func<bool> allowed) => throw new NotSupportedException();
+    public Task<long> Position(string symbol, Direction side, bool oneWay = false) => Task.FromResult(Qty);
+    public bool LoseClose, RejectClose;
+    public List<Order> Closes = [];
+    public Task<string> Submit(Card c, Direction side, Order order, Func<bool> allowed)
+    {
+        if (!allowed() || !IsSaved(order.ClientId)) throw new InvalidOperationException();
+        if (order.ExitSide != null)
+        {
+            if (order.ExitSide != side || Open.Values.Any(o => o.ExitSide != null)) throw new InvalidOperationException();
+            if (RejectClose) throw new Rejected("test close rejection");
+            Closes.Add(order);
+        }
+        Open.Add(order.ClientId,order);
+        if (LoseClose && order.ExitSide != null) { LoseClose = false; throw new TimeoutException(); }
+        return Task.FromResult("K" + order.ClientId);
+    }
     public async Task<Placement[]> SubmitGrid(Card card, Direction direction, Order[] orders, Func<bool> allowed)
     {
         if (!allowed() || !orders.All(o => IsSaved(o.ClientId))) throw new InvalidOperationException();

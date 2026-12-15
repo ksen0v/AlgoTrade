@@ -87,7 +87,7 @@ public partial class MainWindow
                 {
                     foreach (var card in p.Cards.Where(c => symbol == null || c.Symbol == symbol))
                     foreach (var rule in card.Rules)
-                        if (string.IsNullOrEmpty(id) || rule.Order?.Id == null || rule.Order.Id == id)
+                        if (string.IsNullOrEmpty(id) || rule.Order?.Id == null || rule.Order.Id == id || rule.Closing?.Live?.Id == id)
                             engines.GetValueOrDefault(rule)?.Invalidate(symbol == null, id);
                 });
             foreach (var c in active)
@@ -116,7 +116,7 @@ public partial class MainWindow
             if (p.Uid != account.Uid) throw new Rejected("Ключ другого аккаунта. Добавьте отдельный профиль.");
             p.Verified = true;
             p.Hedge = account.Hedge;
-            p.State = account.Hedge ? "Подключено · Classic · Hedge" : "Подключено · требуется Hedge Mode";
+            p.State = account.Hedge ? "Подключено · Classic · Hedge" : "Подключено · Classic · One-Way";
         }
         catch (Exception ex)
         {
@@ -151,6 +151,15 @@ public partial class MainWindow
         var details = r.Grid is { } grid
             ? $"Сетка · {grid.Count} ур. от {Num(config.Offset)} до {Num(grid.Far)}%. {ModeName(grid.Mode)}.\nПорог {Num(config.Threshold)}%. Отклонённые заявки повторяем на тех же уровнях."
             : $"Отступ {Num(config.Offset)}%.";
+        if (c.Rules.Any(x => x.Locked) && c.OneWay == p.Hedge)
+        {
+            MessageBox.Show(this, "На KuCoin изменился режим позиции. Сначала остановите другие правила контракта.", "AlgoTrade");
+            return;
+        }
+        caution += p.Hedge ? "\nHedge · лонг и шорт независимы." :
+            "\nOne-Way · встречные входы могут закрыть и перевернуть общую позицию.";
+        if (r.Exit is { } exit) caution += $"\nВыход · {ExitTitle(exit)}. Только сокращение позиции. Остальные входы остаются." +
+            (exit.Method == ExitMethod.Market ? " Возможно проскальзывание." : "");
         if (config.Repeat) caution += "\nПосле закрытия позиции вход повторится.";
         if (!Confirm($"Запустить реальную торговлю?\n\n{p.Name} · {c.Symbol} · {r.Side} · {Num(config.Notional)} USDT\n" +
             $"KuCoin применит {c.Margin} и плечо {c.Leverage}× к контракту. {details}{caution}\n" +
@@ -162,7 +171,11 @@ public partial class MainWindow
             MessageBox.Show(this, "В другом профиле этого аккаунта уже работает правило с иным плечом или режимом маржи.", "AlgoTrade");
             return;
         }
-        if (!draining && !r.Locked) GetEngine(p,c,r).Start();
+        if (!draining && !r.Locked)
+        {
+            c.OneWay = !p.Hedge;
+            GetEngine(p,c,r).Start();
+        }
         Refresh();
     }
 
@@ -175,7 +188,7 @@ public partial class MainWindow
         var dialog = Dialog(this, manager == null ? "Выход из AlgoTrade" : "Установка обновления",520,body);
         var lines = data.Profiles.SelectMany(p => p.Cards.SelectMany(c => c.Rules.Where(r => r.Locked)
             .SelectMany(r => r.ActiveOrders.Select(o => $"{p.Name} · {c.Symbol} · {r.Side} · " +
-                $"{o.Size-o.Seen} контр. по {Num(o.Price)} · {o.Id ?? o.ClientId}")
+                $"{(o.ExitSide != null ? "Выход" : "Вход")} · {o.Size-o.Seen} контр. · {(o.MarketExit ? "рынок" : Num(o.Price))} · {o.Id ?? o.ClientId}")
                 .DefaultIfEmpty($"{p.Name} · {c.Symbol} · {r.Side} · {r.Status}")))).ToList();
         body.Children.Add(LabelText(lines.Count == 0 ? "Перезапустить AlgoTrade для обновления?" : "Активные правила и возможные заявки",16,"ink",true));
         if (lines.Count > 0) body.Children.Add(Box(LabelText(string.Join("\n\n",lines))).Space(12));

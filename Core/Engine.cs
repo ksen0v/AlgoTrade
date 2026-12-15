@@ -21,12 +21,19 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         if (Busy || rule.Locked) return;
         P.Validate();
         rule.Grid?.Validate(P);
+        rule.Exit?.Validate();
         rule.ResetCycle();
+        exitPoll = exitRetry = exitBook = default;
+        netCheck = null;
+        lastNetEntry = 0;
+        exitDirty = true;
         rule.PreviousValue = 0;
         rule.Intent = Intent.Run;
         rule.Status = "Подключение";
         rule.Log("Запуск");
         configure = resync = dirty = true;
+        prepared = null;
+        moveStarted = exitStarted = null;
         retry = nextCancel = default;
         save();
     }
@@ -38,6 +45,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         rule.Status = "Остановка";
         foreach (var order in rule.ActiveOrders) order.Canceling = true;
         rule.Suggested = null;
+        exitRetry = default;
         if (rule.Basket != null)
             foreach (var level in rule.Basket.Levels) level.NextAttempt = default;
         rule.Log("Запрошена остановка");
@@ -56,6 +64,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
 
     public void Invalidate(bool reconnect = false, string? orderId = null)
     {
+        if (reconnect || string.IsNullOrEmpty(orderId) || rule.Closing?.Live?.Id == orderId) exitDirty = true;
         if (rule.Grid != null && !string.IsNullOrEmpty(orderId) && !reconnect)
         {
             if (rule.Basket?.Levels.Any(l => l.Live?.Id == orderId) == true) changedOrders.Add(orderId);
@@ -63,10 +72,21 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         }
         dirty = true;
         resync |= reconnect;
+        if (reconnect) prepared = null;
     }
 
     private void End(string reason, bool error = false)
     {
+        if (rule.Closing is { } closing && !rule.HasEntries && (closing.Live != null ||
+            Running && closing.Triggered && closing.Remaining > 0))
+        {
+            closing.EntriesDone = true;
+            closing.Interrupted = true;
+            rule.Status = reason;
+            if (error) alert(reason,true);
+            save();
+            return;
+        }
         rule.Intent = Intent.Off;
         rule.Waiting = false;
         rule.Status = reason;
@@ -77,8 +97,20 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
 
     public async Task Tick(Book? quote = null)
     {
-        if (Busy || !rule.Locked || Now < retry) return;
+        if (Busy || !rule.Locked) return;
         Busy = true;
+        try
+        {
+            if (Now >= retry && (rule.Closing?.EntriesDone != true || rule.HasEntries || rule.Waiting))
+                await StepEntries(quote);
+            if (rule.Locked && !rule.Waiting && rule.Closing is { } closing && Now >= exitRetry)
+                await StepExit(closing,quote);
+        }
+        finally { Busy = false; }
+    }
+
+    private async Task StepEntries(Book? quote)
+    {
         try
         {
             if (quote != null && !Stopping) Market = quote.Reference(P.Side);
@@ -91,7 +123,11 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
             {
                 if (Stopping || o.Canceling)
                 {
-                    if (Now >= nextCancel) await CancelConfirmed(o);
+                    if (Now >= nextCancel)
+                    {
+                        await CancelConfirmed(o);
+                        if (CanReplace) await Place();
+                    }
                     return;
                 }
                 if (dirty || resync || Now >= nextPoll)
@@ -107,7 +143,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
                 if (resync)
                 {
                     resync = false;
-                    await exchange.Position(Symbol, P.Side);
+                    await exchange.Position(Symbol, P.Side, card.OneWay);
                     if (!Connected || resync || Stopping) return;
                 }
                 rule.Status = "Работает";
@@ -121,10 +157,20 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
                 if ((o.Seen > 0 && P.Partial == Partial.NewOrder) ||
                     (quote != null && Pricing.Moved(o, quote, P)))
                 {
+                    var preparing = Now;
+                    await PrepareMove();
+                    if (!Running || !Connected || resync) return;
+                    if (Now - preparing >= TimeSpan.FromMilliseconds(500) && !(o.Seen > 0 && P.Partial == Partial.NewOrder))
+                    {
+                        var latest = await exchange.FreshBook(Symbol);
+                        if (!Running || !Connected || resync || !Pricing.Moved(o,latest,P)) return;
+                    }
                     o.Canceling = true;
+                    moveStarted = Now;
                     rule.Log("Снятие перед заменой");
                     save();
                     await CancelConfirmed(o);
+                    if (CanReplace) await Place(true);
                 }
                 return;
             }
@@ -136,7 +182,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
                 rule.Status = "Ждём закрытия";
                 if (!dirty && Now < nextPoll) return;
                 dirty = false;
-                var qty = await exchange.Position(Symbol, P.Side);
+                var qty = await exchange.Position(Symbol, P.Side, card.OneWay);
                 nextPoll = Now.AddSeconds(3);
                 if (!Running || !Connected) return;
                 if (qty != 0) { rule.FlatSince = null; return; }
@@ -145,6 +191,8 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
                 if (Now - rule.FlatSince < TimeSpan.FromSeconds(2)) return;
                 rule.ResetCycle();
                 rule.PreviousValue = 0;
+                lastNetEntry = 0;
+                netCheck = null;
                 rule.Log("Закрытие подтверждено");
                 save();
                 if (rule.Grid != null) return;
@@ -153,7 +201,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
             resync = false;
             await Place();
         }
-        catch (Rejected e) when (!rule.HasOrders)
+        catch (Rejected e) when (!rule.HasEntries)
         {
             if (Stopping) End("Остановлена");
             else End(e.Message, true);
@@ -161,9 +209,8 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         catch (Exception e) when (e is not StorageFailure)
         {
             Pause(e is Rejected r ? r.Message : null);
-            if (Stopping && !rule.HasOrders) End("Остановлена");
+            if (Stopping && !rule.HasEntries) End("Остановлена");
         }
-        finally { Busy = false; }
     }
 
     private DateTimeOffset nextBook;
@@ -175,17 +222,44 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         rule.Status = reason ?? (rule.Order is { Id: null } ? "Сверка clientOid" : "Пауза · проверка связи");
     }
 
-    private async Task Place()
+    private DateTimeOffset? moveStarted, exitStarted;
+    private void ReportDelay(ref DateTimeOffset? started, string name)
     {
+        if (started is not { } since) return;
+        rule.Log($"{name} · отмена → подтверждение замены · {Math.Max(0,(Now - since).TotalMilliseconds):0} мс");
+        started = null;
+    }
+
+    private bool CanReplace => Running && !rule.Waiting && rule.Closing?.EntriesDone != true &&
+        rule.Order == null && Connected && !resync;
+
+    private Contract? prepared;
+    private DateTimeOffset preparedUntil;
+    private void Remember(Contract c)
+    {
+        prepared = c;
+        preparedUntil = Now.AddSeconds(5);
+    }
+
+    private async Task<Contract> PrepareMove(bool force = false)
+    {
+        if (!force && prepared != null && Now < preparedUntil) return prepared;
         var c = await exchange.Instrument(Symbol);
-        if (!Running || !Connected || resync) return;
+        if (!Running || !Connected || resync) return c;
         if (card.Leverage < 1 || card.Leverage > c.MaxLeverage || (!c.Cross && card.Margin == Margin.Cross))
             throw new Rejected("Проверьте плечо и режим маржи контракта.");
         await exchange.Prepare(card, configure);
         configure = false;
-        if (!Running || !Connected || resync) return;
-        await exchange.Position(Symbol, P.Side);
-        var b = await exchange.Book(Symbol);
+        if (Running && Connected && !resync) Remember(c);
+        return c;
+    }
+
+    private async Task Place(bool replacing = false)
+    {
+        var c = await PrepareMove(!replacing);
+        if (!CanReplace) return;
+        if (!replacing) await exchange.Position(Symbol, P.Side, card.OneWay);
+        var b = await exchange.FreshBook(Symbol);
         var observed = Now;
         if (!Running || !Connected || resync) return;
         var o = Pricing.Calculate(c, b, P, rule.Target - rule.Filled);
@@ -204,12 +278,20 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
             rule.Order = null;
             throw;
         }
+        ReportDelay(ref moveStarted,"Вход");
         rule.Log($"Выставлено {o.Size} контр. по {o.Price:G29}");
         rule.Status = Stopping ? "Остановка" : "Работает";
         nextBook = Now.AddSeconds(5);
         dirty = true;
         save();
     }
+
+    private DateTimeOffset RetryCancel(int attempts) => attempts switch
+    {
+        1 => Now.AddMilliseconds(150),
+        2 => Now.AddMilliseconds(500),
+        _ => Now.AddSeconds(Math.Min(15, attempts * 2))
+    };
 
     private async Task CancelConfirmed(Order o)
     {
@@ -223,7 +305,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         }
         catch (Exception e) when (e is not StorageFailure) { resync = true; }
         o.Attempts++;
-        nextCancel = Now.AddSeconds(Math.Min(15, o.Attempts * 2));
+        nextCancel = RetryCancel(o.Attempts);
         rule.Status = $"Снятие не подтверждено · {o.Attempts}";
         if (o.Attempts == 3) rule.Log("Три попытки снятия без подтверждения");
         save();
@@ -238,6 +320,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         bool changed = o.Id == null || state.Filled != o.Seen || o.SeenValue != state.Value;
         o.Id = state.Id;
         if (state.Filled != o.Seen) rule.Log($"Исполнено +{state.Filled - o.Seen} контр.");
+        RecordEntry(state.Filled - o.Seen, state.Value - o.SeenValue);
         rule.Filled += state.Filled - o.Seen;
         rule.FilledValue += state.Value - o.SeenValue;
         o.Seen = state.Filled;
@@ -251,10 +334,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
             nextCancel = default;
             if (full)
             {
-                rule.Waiting = Running && P.Repeat;
-                rule.FlatSince = null;
-                if (!rule.Waiting) rule.Intent = Intent.Off;
-                rule.Status = rule.Waiting ? "Ждём закрытия" : "Исполнена";
+                FinishEntries();
                 rule.Log("Лимитка исполнена полностью");
                 nextPoll = Now.AddSeconds(2);
                 dirty = false;
@@ -266,7 +346,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
                 if (P.Partial == Partial.NewOrder && o.Seen > 0)
                 {
                     rule.PreviousValue += rule.FilledValue;
-                    rule.ResetCycle();
+                    rule.ResetCycle(keepExit:true);
                     rule.Log("Новый номинал после частичного исполнения");
                 }
                 rule.Status = "Замена";

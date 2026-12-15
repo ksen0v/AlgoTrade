@@ -39,7 +39,7 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
     private static readonly SemaphoreSlim Gate = new(1);
     private static long resume;
 
-    private static async Task Pace()
+    private static async Task Pace(int interval)
     {
         await Gate.WaitAsync();
         try
@@ -47,7 +47,7 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
             long ms;
             while ((ms = Interlocked.Read(ref resume) - Environment.TickCount64) > 0)
                 await Task.Delay((int)Math.Min(ms, 30000));
-            Interlocked.Exchange(ref resume, Environment.TickCount64 + 125);
+            Interlocked.Exchange(ref resume, Environment.TickCount64 + interval);
         }
         finally { Gate.Release(); }
     }
@@ -66,7 +66,18 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
     public async Task<JsonElement> Call(string path, string method = "GET", object? data = null,
         bool auth = true, bool general = false, Func<bool>? allowed = null)
     {
-        await Pace();
+        // Classic VIP0 futures pool: 2000 weight per 30s. Space trading requests
+        // by their weight, leaving room for other clients and respecting reset headers.
+        int interval = (method,path) switch
+        {
+            ("DELETE","/api/v1/orders/multi-cancel") => 400,
+            ("DELETE",_) when path.StartsWith("/api/v1/orders/") => 25,
+            ("POST","/api/v1/orders") => 40,
+            ("POST","/api/v1/orders/multi") => 100,
+            ("GET",_) when path.StartsWith("/api/v1/orders/") => 80,
+            _ => 125
+        };
+        await Pace(interval);
         if (allowed?.Invoke() == false) throw new Rejected("Отправка прервана до передачи на биржу.");
         var host = general ? "https://api.kucoin.com" : "https://api-futures.kucoin.com";
         using var request = new HttpRequestMessage(new HttpMethod(method), host + path);

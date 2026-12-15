@@ -18,7 +18,7 @@ public record Parameters(Direction Side, decimal Notional, decimal Offset, decim
 }
 
 public record Contract(string Symbol, decimal Tick, long Lot, decimal Multiplier, decimal Volume,
-    decimal Change, int MaxLeverage, bool Cross, long MaxSize);
+    decimal Change, int MaxLeverage, bool Cross, long MaxSize, long MarketMaxSize = long.MaxValue);
 public record Book(decimal Bid, decimal Ask)
 {
     public decimal Reference(Direction side) => Bid > 0 && Ask >= Bid
@@ -27,6 +27,10 @@ public record Book(decimal Bid, decimal Ask)
 
 public record Order(string ClientId, decimal Reference, decimal Price, long Size, decimal Multiplier)
 {
+    public Direction? ExitSide { get; init; }
+    public bool NetPosition { get; init; }
+    public long EntryCount { get; init; }
+    [JsonIgnore] public bool MarketExit => ExitSide != null && Price == 0;
     public string? Id { get; set; }
     public long Seen { get; set; }
     public decimal SeenValue { get; set; }
@@ -40,6 +44,7 @@ public sealed class Rejected(string message) : Exception(message);
 public sealed class Card
 {
     public required string Symbol { get; init; }
+    public bool OneWay { get; set; }
     public Margin Margin { get; set; }
     public int Leverage { get; set; } = 1;
     public List<Rule> Rules { get; init; } = [];
@@ -54,8 +59,12 @@ public sealed class Rule
     public GridState? Basket { get; set; }
     public GridPlan? Suggested { get; set; }
     public int? ApprovedCount { get; set; }
-    [JsonIgnore] public bool HasOrders => Order != null || Basket?.Levels.Any(l => l.Live != null) == true;
-    [JsonIgnore] public IEnumerable<Order> ActiveOrders => Order != null ? [Order] :
+    public ExitOptions? Exit { get; set; }
+    public ExitProgress? Closing { get; set; }
+    [JsonIgnore] public bool HasOrders => HasEntries || Closing?.Live != null;
+    [JsonIgnore] public IEnumerable<Order> ActiveOrders => Closing?.Live is { } close ? Entries.Append(close) : Entries;
+    [JsonIgnore] public bool HasEntries => Order != null || Basket?.Levels.Any(l => l.Live != null) == true;
+    [JsonIgnore] public IEnumerable<Order> Entries => Order != null ? [Order] :
         Basket?.Levels.Select(x => x.Live).OfType<Order>() ?? [];
     public long Target { get; set; }
     public long Filled { get; set; }
@@ -74,8 +83,9 @@ public sealed class Rule
         if (History.Count > 60) History.RemoveAt(60);
     }
 
-    public void ResetCycle()
+    public void ResetCycle(bool keepExit = false)
     {
+        if (!keepExit) Closing = Exit == null ? null : new();
         Basket = null;
         Suggested = null;
         ApprovedCount = null;
@@ -91,8 +101,9 @@ public interface IExchange
     bool Ready(string symbol);
     Task<Contract> Instrument(string symbol);
     Task<Book> Book(string symbol);
+    Task<Book> FreshBook(string symbol) => Book(symbol);
     Task Prepare(Card card, bool allowChanges);
-    Task<long> Position(string symbol, Direction side);
+    Task<long> Position(string symbol, Direction side, bool oneWay = false);
     Task<string> Submit(Card card, Direction side, Order order, Func<bool> stillRunning);
     Task<Snapshot> Lookup(string symbol, Order order);
     Task Cancel(string symbol, Order order);

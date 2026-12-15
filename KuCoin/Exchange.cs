@@ -5,7 +5,7 @@ namespace AlgoTrade.KuCoin;
 
 public sealed class Exchange(Credentials? keys = null, HttpClient? client = null) : IGridExchange, IDisposable
 {
-    internal const string HedgeAdvice = "Включите Hedge Mode в KuCoin Futures → Preferences → Position Mode. Сначала закройте позиции и снимите заявки.";
+    internal const string HedgeAdvice = "Режим позиции изменился. Проверьте KuCoin Futures → Preferences → Position Mode и переподключитесь.";
     private readonly Rest api = new(keys, client);
     private readonly SemaphoreSlim changes = new(1);
     private Feed? feed;
@@ -31,7 +31,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
         var result = new Contract(c.Str("symbol"), c.Num("tickSize"), c.Int("lotSize"), c.Num("multiplier"),
             c.Str("turnoverOf24h") == "" ? 0 : c.Num("turnoverOf24h"),
             c.Str("priceChgPct") == "" ? 0 : c.Num("priceChgPct") * 100,
-            (int)c.Num("maxLeverage"), c.GetProperty("supportCross").GetBoolean(), c.Int("maxOrderQty"));
+            (int)c.Num("maxLeverage"), c.GetProperty("supportCross").GetBoolean(), c.Int("maxOrderQty"), c.Int("marketMaxOrderQty"));
         if (result.Tick <= 0 || result.Lot <= 0 || result.Multiplier <= 0) throw new IOException("Contract");
         return result;
     }
@@ -48,6 +48,8 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
         return c.Symbol == symbol ? c : throw new IOException("Symbol");
     }
 
+    public Task<Book> FreshBook(string symbol) => feed?.Latest(symbol, 500) is { } b ? Task.FromResult(b) : Book(symbol);
+
     public async Task<Book> Book(string symbol)
     {
         var b = await api.Call("/api/v1/ticker?symbol=" + Uri.EscapeDataString(symbol), auth: false);
@@ -60,7 +62,12 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
         (await api.Call("/api/v1/account-overview?currency=USDT")).Num("availableMargin");
 
     private async Task<bool> Hedge() =>
-        (await api.Call("/api/v2/position/getPositionMode")).Str("positionMode") == "1";
+        (await api.Call("/api/v2/position/getPositionMode")).Str("positionMode") switch
+        {
+            "1" => true,
+            "0" => false,
+            _ => throw new Rejected("Неизвестный режим позиции KuCoin.")
+        };
 
     public async Task<Account> Verify()
     {
@@ -74,18 +81,24 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
         return new(info.Str("uid"), await Balance(), await Hedge());
     }
 
-    private async Task<JsonElement> Positions(string symbol)
+    private async Task<JsonElement> Positions(string symbol, bool oneWay)
     {
         var positions = await api.Call("/api/v2/position?symbol=" + Uri.EscapeDataString(symbol));
         foreach (var row in positions.EnumerateArray())
-            if (row.Str("symbol") != symbol || row.Str("positionSide") is not ("LONG" or "SHORT"))
+            if (row.Str("symbol") != symbol || (oneWay ? row.Str("positionSide") != "BOTH" : row.Str("positionSide") is not ("LONG" or "SHORT")))
                 throw new Rejected(HedgeAdvice);
         return positions;
     }
 
-    public async Task<long> Position(string symbol, Direction side)
+    public async Task<long> Position(string symbol, Direction side, bool oneWay = false)
     {
-        var rows = await Positions(symbol);
+        var rows = await Positions(symbol,oneWay);
+        if (oneWay)
+        {
+            if (rows.GetArrayLength() > 1) throw new IOException("Multiple net positions");
+            long net = rows.GetArrayLength() == 0 ? 0 : rows[0].Int("currentQty");
+            return Math.Max(0,side == Direction.Long ? net : checked(-net));
+        }
         return rows.EnumerateArray().Where(x => x.Str("positionSide") == side.Value())
             .Sum(x => Math.Abs(x.Int("currentQty")));
     }
@@ -95,7 +108,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
         await changes.WaitAsync();
         try
         {
-            if (!await Hedge()) throw new Rejected(HedgeAdvice);
+            if (await Hedge() == card.OneWay) throw new Rejected(HedgeAdvice);
             string symbol = card.Symbol, suffix = "?symbol=" + Uri.EscapeDataString(symbol);
             var marginMode = card.Margin.ToString().ToUpperInvariant();
             async Task<string> Mode() => (await api.Call("/api/v2/position/getMarginMode" + suffix)).Str("marginMode");
@@ -103,7 +116,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
             async Task EnsureIdle()
             {
                 if (!allowChanges) throw new Rejected("Параметры на KuCoin изменились. Проверьте и запустите заново.");
-                if ((await Positions(symbol)).EnumerateArray().Any(x => x.Int("currentQty") != 0) ||
+                if ((await Positions(symbol,card.OneWay)).EnumerateArray().Any(x => x.Int("currentQty") != 0) ||
                     (await api.Call("/api/v1/orders" + suffix + "&status=active")).Int("totalNum") != 0)
                     throw new Rejected("На контракте есть позиции или заявки. Согласуйте режим и плечо на KuCoin.");
             }
@@ -126,7 +139,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
     private static object Payload(Card card, Direction direction, Order o) => new
     {
         clientOid = o.ClientId, symbol = card.Symbol, marginMode = card.Margin.ToString().ToUpperInvariant(),
-        leverage = card.Leverage, positionSide = direction.Value(), side = direction == Direction.Long ? "buy" : "sell",
+        leverage = card.Leverage, positionSide = card.OneWay ? "BOTH" : direction.Value(), side = direction == Direction.Long ? "buy" : "sell",
         type = "limit", size = o.Size, price = o.Price.Number(), timeInForce = "GTC", reduceOnly = false, postOnly = true
     };
 
@@ -181,14 +194,47 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
 
     public async Task<string> Submit(Card card, Direction direction, Order o, Func<bool> stillRunning)
     {
-        var result = await api.Call("/api/v1/orders", "POST", Payload(card, direction, o), allowed: stillRunning);
+        object payload = Payload(card, direction, o);
+        if (o.ExitSide is { } leg)
+        {
+            if (leg != direction || o.Size <= 0 || o.Price < 0) throw new Rejected("Некорректный выход.");
+            var close = new Dictionary<string,object>
+            {
+                ["clientOid"] = o.ClientId, ["symbol"] = card.Symbol,
+                ["marginMode"] = card.Margin.ToString().ToUpperInvariant(),
+                ["positionSide"] = card.OneWay ? "BOTH" : leg.Value(), ["side"] = leg == Direction.Long ? "sell" : "buy",
+                ["type"] = o.MarketExit ? "market" : "limit", ["size"] = o.Size, ["reduceOnly"] = true
+            };
+            if (!o.MarketExit)
+            {
+                close["price"] = o.Price.Number();
+                close["timeInForce"] = "GTC";
+                close["postOnly"] = true;
+            }
+            payload = close;
+        }
+        var result = await api.Call("/api/v1/orders", "POST", payload, allowed: stillRunning);
         if (result.Str("orderId").Length == 0 || result.Str("clientOid") != o.ClientId)
             throw new IOException("Confirmation");
         return result.Str("orderId");
     }
 
+    public static Snapshot? ConfirmedCancel(JsonElement row, string symbol, Order order)
+    {
+        if (order.Id == null || order.MarketExit || row.Str("orderId") != order.Id || row.Str("symbol") != symbol ||
+            row.Str("status") != "done" || row.Str("type") != "canceled" || row.Str("remainSize") != "0" ||
+            row.Str("clientOid") is { Length: > 0 } key && key != order.ClientId ||
+            !long.TryParse(row.Str("size"),out var size) || size != order.Size ||
+            !long.TryParse(row.Str("filledSize"),out var filled) || filled != order.Seen ||
+            !long.TryParse(row.Str("canceledSize"),out var cancelled) || cancelled != size - filled ||
+            !decimal.TryParse(row.Str("price"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var price) || price != order.Price) return null;
+        return new(order.Id,filled,order.SeenValue,false);
+    }
+
     public async Task<Snapshot> Lookup(string symbol, Order order)
     {
+        if (order.Canceling && feed?.Terminal(symbol,order) is { } done) return done;
         var row = await api.Call("/api/v1/orders/" +
             (order.Id == null ? "byClientOid?clientOid=" + order.ClientId : Uri.EscapeDataString(order.Id)));
         return ParseOrder(row, symbol, order);
@@ -197,7 +243,9 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
     private static Snapshot ParseOrder(JsonElement row, string symbol, Order order)
     {
         if (row.Str("clientOid") != order.ClientId || row.Str("symbol") != symbol ||
-            row.Int("size") != order.Size || row.Num("price") != order.Price)
+            row.Int("size") != order.Size || !order.MarketExit && row.Num("price") != order.Price ||
+            order.ExitSide is { } leg && (row.Str("side") != (leg == Direction.Long ? "sell" : "buy") ||
+                row.Str("positionSide") != (order.NetPosition ? "BOTH" : leg.Value()) || row.Str("type") != (order.MarketExit ? "market" : "limit")))
             throw new IOException("Order identity");
         bool active = row.GetProperty("isActive").GetBoolean();
         long filled = row.Int("dealSize");

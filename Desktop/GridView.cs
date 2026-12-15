@@ -16,6 +16,7 @@ public partial class MainWindow
     {
         var config = editing?.Config ?? new(Direction.Long,100,2,.5m,Partial.Remainder,false,null);
         var grid = editing?.Grid ?? new(3,5,GridPartial.Keep);
+        var after = ExitEditor(editing?.Exit);
         var side = config.Side;
         var mode = grid.Mode;
         TextBox Input(string value) => new() { Text = value, MaxLength = 16 };
@@ -41,9 +42,9 @@ public partial class MainWindow
             help.Foreground = ColorOf(mode == GridPartial.Refill ? "pink" : "muted");
             help.Text = mode switch
             {
-                GridPartial.Keep => "Сохраняем отступы незаполненных уровней и их остатки в пределах общего номинала.",
-                GridPartial.Redistribute => "Делим неиспользованные USDT поровну между всеми уровнями диапазона.",
-                _ => "Снова выставляем весь номинал сверх исполненного. Позиция может расти без ограничения."
+                GridPartial.Keep => "Переносим только заявки вне диапазона с учётом их остатка.",
+                GridPartial.Redistribute => "Сохраняем заявки внутри диапазона. Остаток USDT делим между свободными уровнями.",
+                _ => "При переносе пополняем сетку до полного номинала. Позиция может расти без ограничения."
             };
         }
         foreach (var m in Enum.GetValues<GridPartial>())
@@ -79,7 +80,11 @@ public partial class MainWindow
             if (plan == null || editing?.Locked == true || !Selected.Cards.Contains(card)) return;
             var (p, g) = Read();
             if (plan.Levels.Length != g.Count) return;
+            ExitOptions? exit;
+            try { exit = after.Read(); }
+            catch (Rejected e) { note.Text = e.Message; return; }
             var r = editing ?? new Rule { Config = p };
+            r.Exit = exit;
             if (editing == null) card.Rules.Add(r);
             r.Config = p;
             r.Grid = g;
@@ -148,7 +153,7 @@ public partial class MainWindow
             Pair(Field("Отступ от, %",near),Field("Отступ до, %",far)),
             Pair(Field("Число заявок",count),Field("Порог перестановки, %",threshold)),
             LabelText("При перестановке после частичного исполнения",12,"muted",true).Space(10,0,0,5),modes,help,
-            repeat, Field("Ранний сигнал, % от номинала  ·  необязательно",notify),
+            after.Panel,repeat, Field("Ранний сигнал, % от номинала  ·  необязательно",notify),
             Box(Stack(Ends(preview,reload),scroll.Space(4)), "field",8).Space(10),
             note.Space(5), Ends(adjust,save).Space(4));
         var box = Box(panel,"surface",14,11);
@@ -173,7 +178,7 @@ public partial class MainWindow
         var accept = Btn("Подтвердить уровни", () =>
         {
             if (r.Suggested != null && engines.TryGetValue(r, out var engine) &&
-                Confirm($"Распределить сумму заново на {r.Suggested.Levels.Length} ур. по всему диапазону?\n" +
+                Confirm($"Применить сетку из {r.Suggested.Levels.Length} ур.? Заявки в диапазоне сохраняются.\n" +
                     $"Расчётный объём {Num(r.Suggested.Actual)} USDT. Перед отправкой цены будут обновлены."))
                 engine.ApproveGrid();
         },true);
