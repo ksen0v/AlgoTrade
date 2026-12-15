@@ -1,0 +1,1516 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AlgoTrade — прототип</title>
+  <style>
+    :root {
+      --base: #121212;
+      --surface: #1f2937;
+      --border: #334155;
+      --slate: #64748b;
+      --text: #f1f5f9;
+      --accent: #ec4899;
+      --muted: #a4b1c2;
+      --green: #6ee7b7;
+      --red: #fda4af;
+      --top: #17191e;
+      --panel: #181e28;
+      --input: #151b24;
+      --mono: "Cascadia Mono", Consolas, monospace;
+      font: 14px/1.4 Bahnschrift, Aptos, system-ui, sans-serif;
+      color: var(--text);
+      background: var(--base);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; min-width: 320px; }
+    button, input, select { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    button:disabled { cursor: default; }
+    button, input, select { -webkit-tap-highlight-color: transparent; }
+    :focus-visible { outline: 2px solid #f9a8d4; outline-offset: 3px; }
+    input:focus-visible, select:focus-visible { outline-offset: 1px; }
+    [hidden] { display: none !important; }
+    h1, h2, h3, p { margin: 0; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+    }
+    .icon {
+      width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor;
+      stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .button {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      min-height: 34px; padding: 0 11px; border: 1px solid var(--border);
+      border-radius: 7px; background: var(--surface); white-space: nowrap;
+    }
+    .button:hover { background: var(--border); }
+    .button:disabled { opacity: .6; }
+    .icon-button { min-width: 33px; width: 33px; padding: 0; }
+    .quiet {
+      display: inline-grid; place-items: center; padding: 0; border: 0;
+      border-radius: 5px; background: transparent; color: var(--muted);
+    }
+    .quiet:hover { background: var(--border); color: var(--text); }
+    .accent-button {
+      background: var(--accent); border-color: var(--accent); color: var(--base); font-weight: 700;
+    }
+    .accent-button:hover { background: #f472b6; border-color: #f472b6; }
+    .connection-button, .connection-option {
+      display: flex; align-items: center;
+    }
+    .settings-button { background: var(--top); }
+    .connection-field { position: relative; margin: 0 16px 10px; }
+    .connection-button { gap: 8px; padding: 0 9px; font-weight: 600; width: 100%; }
+    .connection-button .chevron { margin-left: auto; }
+    .exchange-icon { color: #75e3c9; }
+    .exchange-icon .icon { width: 18px; height: 18px; stroke-width: 1.9; display: block; }
+    .market-badge {
+      display: inline-grid; place-items: center; min-width: 17px; height: 17px; border-radius: 4px;
+      font: 700 11px var(--mono); background: #ec489924; color: #f9a8d4;
+    }
+    .chevron { width: 13px; height: 13px; color: var(--muted); }
+    .connection-picker {
+      position: absolute; top: calc(100% + 5px); inset-inline: 0; z-index: 3; padding: 5px;
+      border: 1px solid var(--border); border-radius: 9px; background: var(--surface);
+      box-shadow: 0 12px 30px #0007;
+    }
+    .connection-option {
+      width: 100%; gap: 9px; border: 0; border-radius: 5px; background: transparent;
+      text-align: left; padding: 8px; font-weight: 600;
+    }
+    .connection-option:hover { background: var(--border); }
+    .connection-flag {
+      position: absolute; inset: 5px auto 5px -2px; width: 4px;
+      border-radius: 2px; background: var(--flag-color); pointer-events: none;
+    }
+    .connection-button, .connection-option { position: relative; }
+    .option-check { margin-left: auto; color: #f9a8d4; }
+
+    .layout {
+      --drawer-width: clamp(388px, 34vw, 474px);
+      display: grid; grid-template-columns: minmax(0, 0fr) minmax(0, 1fr);
+      height: 100dvh; min-height: 330px; overflow: hidden;
+      transition: grid-template-columns 190ms ease;
+    }
+    .layout[data-panel="open"] { grid-template-columns: var(--drawer-width) minmax(0, 1fr); }
+    .drawer-track { min-width: 0; overflow: hidden; }
+    .market-panel {
+      display: flex; flex-direction: column; width: var(--drawer-width); height: 100%;
+      background: var(--panel); border-right: 1px solid var(--border);
+    }
+    .market-heading {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 17px 17px 13px; gap: 10px;
+    }
+    .market-heading h2 { font-size: 17px; font-weight: 650; }
+    .collapse { width: 32px; height: 32px; border: 1px solid var(--border); }
+    .search {
+      display: flex; align-items: center; gap: 8px; margin: 0 16px 13px;
+      min-height: 36px; padding: 0 10px; border: 1px solid var(--border);
+      border-radius: 7px; background: var(--input); color: var(--muted);
+    }
+    .search:focus-within { border-color: var(--accent); }
+    .search input {
+      color: var(--text); padding: 0; border: 0; min-width: 0; flex: 1; background: transparent;
+      outline: 0; font-size: 13px;
+    }
+    .search input::placeholder { color: var(--muted); }
+    .search input::-webkit-search-cancel-button { display: none; }
+    .search-clear { width: 23px; height: 23px; margin-right: -4px; }
+    .search-clear .icon { width: 14px; height: 14px; }
+
+    .market-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-color: var(--border) transparent; }
+    .market-table { border-spacing: 0; width: 100%; table-layout: fixed; font-size: 12px; }
+    .market-table col:first-child { width: 39px; }
+    .market-table col:nth-child(3) { width: 105px; }
+    .market-table col:nth-child(4) { width: 87px; }
+    .market-table th {
+      position: sticky; top: 0; z-index: 1; height: 37px; padding: 0 6px;
+      color: var(--muted); background: var(--surface); font-weight: 600; text-align: left;
+      border-block: 1px solid var(--border);
+    }
+    .market-table th:first-child, .market-table td:first-child { padding-left: 12px; }
+    .market-table :is(th,td):last-child { padding-right: 15px; }
+    .market-table .numeric { text-align: right; white-space: nowrap; }
+    .sort-button {
+      display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px;
+      min-height: 30px; border: 0; border-radius: 4px; padding: 0 1px; color: inherit;
+      background: transparent; font-size: 11px; line-height: 1.12; text-align: right;
+    }
+    .sort-button:hover { color: var(--text); }
+    .sort-label small { display: block; font-size: 9px; font-weight: 500; }
+    .sort-button .icon { width: 12px; height: 12px; color: var(--muted); }
+    [aria-sort="ascending"] .sort-button .icon { transform: rotate(180deg); }
+    th[aria-sort]:not([aria-sort="none"]) .icon { color: #f9a8d4; }
+    .market-table td {
+      height: 35px; border-bottom: 1px solid #33415570; padding: 0 6px; white-space: nowrap;
+    }
+    .market-table tbody tr[data-available="true"] { cursor: grab; user-select: none; }
+    .market-table tbody tr:hover, .market-table tbody tr:focus-within { background: #253044; }
+    .market-table tbody tr.is-dragging { opacity: .45; }
+    .favorite { width: 23px; height: 25px; }
+    .favorite .icon { width: 15px; height: 15px; }
+    .favorite[aria-pressed="true"] { color: #f9a8d4; }
+    .favorite[aria-pressed="true"] .icon { fill: #ec489955; }
+    .ticker-cell { position: relative; }
+    .ticker-line { display: flex; gap: 7px; align-items: center; min-width: 0; }
+    .ticker-line > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+    .ticker {
+      font-family: var(--mono); font-weight: 700; font-size: 12px;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .add-coin {
+      position: absolute; inset: 5px 3px 5px auto; width: 25px; color: #f9a8d4;
+      background: var(--surface); border: 1px solid var(--border); opacity: 0;
+    }
+    .add-coin .icon { width: 14px; height: 14px; }
+    tr:hover .add-coin, tr:focus-within .add-coin, .add-coin:disabled { opacity: 1; }
+    .add-coin:disabled { color: var(--muted); background: transparent; border-color: transparent; }
+    .ticker-cell:has(.add-coin:disabled) .ticker-line,
+    tr:has(.add-coin):hover .ticker-line, tr:has(.add-coin):focus-within .ticker-line { padding-right: 25px; }
+    td.numeric { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .gain { color: var(--green); }
+    .loss { color: var(--red); }
+    .market-table .no-matches td { color: var(--muted); padding: 21px 16px; }
+    .market-table .no-matches:hover { background: transparent; }
+
+    .workspace {
+      min-width: 0; overflow: auto; padding: 21px 24px 24px; position: relative;
+      scrollbar-color: var(--border) transparent;
+      background-image: radial-gradient(circle, #33415570 0.8px, transparent 0.8px);
+      background-size: 20px 20px; background-position: 14px 5px;
+    }
+    .workspace-head {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+      gap: 12px; margin-bottom: 23px;
+    }
+    .workspace-heading { display: flex; align-items: center; gap: 13px; }
+    .workspace-head .settings-button { margin-left: auto; }
+    .workspace-heading h1 { font-size: clamp(19px, 2.05vw, 27px); font-weight: 650; letter-spacing: -.025em; }
+    .show-market { background: var(--surface); }
+    .workspace-grid {
+      position: relative;
+    }
+    .workspace-grid > .coin-card { position: absolute; }
+    .coin-card {
+      min-width: 0; min-height: 122px; padding: 12px; border-radius: 11px;
+      border: 1px solid var(--border); background: var(--surface); box-shadow: 0 6px 16px #0002;
+    }
+    .card-head { display: flex; align-items: center; gap: 8px; }
+    .card-name {
+      display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0;
+      font: 700 14px/1.35 var(--mono); overflow-wrap: anywhere;
+    }
+    .card-actions { display: flex; gap: 5px; }
+    .card-actions .button { min-height: 31px; min-width: 31px; width: 31px; }
+    .card-actions .coin-settings, .card-actions .coin-remove { color: var(--muted); background: var(--panel); }
+    .card-actions .coin-settings:hover { color: var(--text); background: var(--border); }
+    .coin-remove:hover, .strategy-remove:hover { color: var(--red); }
+    .strategy-add { color: #f9a8d4; border-color: #ec48996b; background: #ec48991c; }
+    .strategy-add:hover, .strategy-add[aria-expanded="true"] { color: var(--base); background: var(--accent); border-color: var(--accent); }
+    .card-section { margin-top: 11px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .card-section h3 { font-weight: 600; color: var(--muted); font-size: 11px; }
+    .card-empty { padding-top: 7px; color: var(--muted); font-size: 12px; }
+    .drag-preview {
+      position: fixed; inset: 0 auto auto 0; z-index: 8; pointer-events: none;
+      width: 180px; height: 38px; overflow: hidden; min-height: 0;
+      padding: 8px 11px; background: #1f2937f5; border-color: var(--slate);
+      box-shadow: 0 8px 24px #0006;
+      transition: transform 110ms ease-out, width 150ms ease, height 150ms ease,
+        border-color 140ms, background 140ms, border-radius 140ms;
+      border-radius: 7px;
+    }
+    .drag-preview[data-shape="card"] { padding: 12px; border-radius: 11px; }
+    .drag-preview[data-snapped="true"] { border-color: var(--accent); background: #2a2435f5; }
+    .drag-preview .card-name { white-space: nowrap; }
+    .drag-preview .card-section { opacity: 0; transition: opacity 130ms; }
+    .drag-preview[data-shape="card"] .card-section { opacity: 1; }
+    body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
+    .strategy-list { display: grid; gap: 7px; list-style: none; padding: 0; margin: 8px 0 0; }
+    .strategy-list:empty { margin: 0; }
+    .strategy {
+      display: grid; gap: 7px; padding: 8px 9px; border: 1px solid var(--border);
+      border-radius: 7px; background: var(--panel); font-size: 12px;
+    }
+    .strategy-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 5px; }
+    .strategy-name { font-weight: 650; }
+    .strategy-details { font-size: 11px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+    .strategy-toolbar { display: flex; align-items: center; gap: 3px; flex: none; }
+    .strategy-toolbar .quiet { width: 24px; height: 24px; }
+    .strategy-toolbar .icon { width: 14px; height: 14px; }
+    .strategy-toolbar [aria-expanded="true"] { color: #f9a8d4; background: var(--border); }
+    .strategy-run { display: flex; gap: 6px; justify-content: space-between; align-items: center; }
+    .strategy-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+    .strategy-status::before { content: ""; width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 50%; }
+    .strategy-status[data-status="running"] { color: var(--green); }
+    .strategy-status[data-status="stopped"] { color: var(--red); }
+    .strategy-status:is([data-status="running"],[data-status="stopped"])::before { background: currentColor; }
+    .strategy-status[data-status="running"]::before { animation: status-pulse 1.65s ease-out infinite; }
+    @keyframes status-pulse {
+      0% { box-shadow: 0 0 0 0 #6ee7b78a; }
+      68%, 100% { box-shadow: 0 0 0 5px #6ee7b700; }
+    }
+    .strategy-toggle { min-height: 26px; padding-inline: 8px; font-size: 11px; }
+    .strategy-metrics {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px;
+      margin: 0; padding: 7px 0; border-block: 1px solid #334155b0;
+    }
+    .strategy-metrics dt { color: var(--muted); font-size: 10px; }
+    .strategy-metrics dd {
+      margin: 1px 0 0; font: 600 11px/1.35 var(--mono); overflow-wrap: anywhere;
+    }
+    .strategy-metrics .wide-metric { grid-column: 1 / -1; }
+    .journal-title {
+      padding: 3px 4px; border-radius: 4px; color: var(--muted);
+      font-size: 11px; font-weight: 650; cursor: pointer;
+    }
+    .journal-title:hover { background: var(--surface); color: var(--text); }
+    .journal-count { margin-left: 4px; color: #f9a8d4; font: 10px var(--mono); }
+    .strategy-log { display: grid; gap: 4px; list-style: none; margin: 3px 0 0; padding: 0; }
+    details .strategy-log { max-height: 132px; overflow: auto; scrollbar-color: var(--slate) transparent; }
+    .journal[open] + .latest-event { display: none; }
+    .strategy-log li { display: flex; align-items: baseline; gap: 6px; color: var(--text); font-size: 11px; }
+    .strategy-log time { flex: none; color: var(--muted); font: 10px var(--mono); }
+
+    .floating {
+      position: fixed; z-index: 6; display: grid; gap: 6px; width: max-content;
+      max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto;
+      padding: 10px; border: 1px solid var(--slate); border-radius: 10px; background: var(--surface);
+      box-shadow: 0 12px 34px #0009;
+    }
+    .functions { width: 206px; }
+    .floating-title {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-weight: 650; font-size: 12px; color: var(--muted);
+    }
+    .close-float { width: 24px; height: 24px; }
+    .close-float .icon { width: 14px; height: 14px; }
+    .function-option {
+      display: flex; align-items: center; text-align: left; justify-content: space-between;
+      gap: 5px; min-height: 35px; border: 1px solid var(--border); border-radius: 6px;
+      padding: 0 7px; background: var(--panel); font-size: 12px; font-weight: 600;
+    }
+    .function-option:hover, .function-option[aria-expanded="true"] { border-color: var(--accent); background: #ec48991c; }
+    .function-option .icon { width: 14px; height: 14px; color: #f9a8d4; }
+    .quick-form { width: 345px; padding: 14px; gap: 12px; }
+    .quick-form .floating-title { font-size: 14px; color: var(--text); }
+    .quick-form form { display: grid; gap: 11px; }
+    .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .field { display: grid; gap: 4px; min-width: 0; }
+    .field > span, .field legend { color: var(--muted); font-size: 11px; font-weight: 600; }
+    .field legend { margin-bottom: 4px; padding: 0; }
+    .field input, .field select {
+      width: 100%; min-width: 0; min-height: 33px; border-radius: 6px; padding: 5px 8px;
+      color: var(--text); border: 1px solid var(--border); background: var(--input);
+    }
+    .field input::placeholder { color: var(--muted); }
+    fieldset.field { border: 0; margin: 0; padding: 0; }
+    .segmented { display: flex; gap: 4px; }
+    .segmented label { flex: 1; position: relative; cursor: pointer; }
+    .segmented span {
+      display: grid; place-items: center; min-height: 31px;
+      border: 1px solid var(--border); border-radius: 6px; background: var(--input); font-size: 12px;
+    }
+    .segmented input:checked + span { background: #ec489924; border-color: var(--accent); color: #fbcfe8; }
+    .segmented input:focus-visible + span { outline: 2px solid #f9a8d4; outline-offset: 2px; }
+    .checkbox-line { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12px; }
+    .checkbox-line input { margin: 0; width: 15px; height: 15px; accent-color: var(--accent); }
+    .form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; }
+    .form-actions .button { min-height: 32px; font-size: 12px; }
+    .form-note { color: var(--muted); font-size: 11px; }
+    .settings {
+      width: min(390px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+      padding: 17px; border: 1px solid var(--slate); border-radius: 11px; background: var(--surface);
+      color: var(--text); box-shadow: 0 15px 40px #000a;
+    }
+    .settings::backdrop { background: #080a0eca; }
+    .settings h2 { font-size: 16px; }
+    .settings form { display: grid; gap: 12px; }
+    .connections-dialog { width: min(560px, calc(100vw - 24px)); }
+    .connections-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .connections-header .close-float { flex: none; }
+    .connection-list { display: grid; gap: 8px; padding: 0; margin: 14px 0; list-style: none; }
+    .connection-item {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      position: relative; padding: 10px; border: 1px solid var(--border);
+      border-radius: 8px; background: var(--panel);
+    }
+    .brand-line, .connection-actions, .connection-feedback {
+      display: flex; align-items: center; gap: 6px;
+    }
+    .connection-feedback { font-size: 11px; }
+    .connection-state { display: inline-flex; align-items: center; gap: 5px; }
+    .connection-state::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+    [data-state="connecting"] .connection-state { color: #f9a8d4; }
+    [data-state="connecting"] .connection-state::before { animation: connection-pulse 950ms ease-in-out infinite alternate; }
+    [data-state="connected"] .connection-state { color: var(--green); }
+    [data-state="disconnected"] .connection-state { color: var(--red); }
+    @keyframes connection-pulse { from { opacity: .35; } to { opacity: 1; } }
+    .connection-actions .button { min-height: 28px; font-size: 11px; }
+    .connection-item[data-state="connected"] { background: color-mix(in srgb, var(--panel) 94%, var(--green)); }
+    .connection-item[data-state="disconnected"] { background: color-mix(in srgb, var(--panel) 94%, var(--red)); }
+    .connection-actions .icon-button { min-width: 28px; width: 28px; }
+    .connection-form { margin-top: 12px; padding: 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+    .connection-form h3 { font-size: 13px; }
+    .exchange-list { display: grid; gap: 8px; margin-top: 12px; }
+    .exchange-list .connection-option { min-height: 43px; border: 1px solid var(--border); background: var(--panel); }
+    .exchange-list .connection-option:hover { border-color: var(--accent); background: var(--border); }
+    .margin-available {
+      display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+      padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel);
+      color: var(--muted); font-size: 12px;
+    }
+    .margin-available output { color: var(--text); font: 700 14px var(--mono); }
+
+    @media (max-width: 860px) {
+      .workspace { padding-inline: 16px; }
+      .workspace-heading { flex-wrap: wrap; }
+      .market-table col:nth-child(3) { width: 94px; }
+      .market-table col:nth-child(4) { width: 76px; }
+    }
+    @media (max-width: 695px) {
+      .layout { --drawer-width: min(100vw, 420px); position: relative; grid-template-columns: minmax(0, 1fr); }
+      .layout[data-panel="open"] { grid-template-columns: minmax(0, 1fr); }
+      .drawer-track { position: absolute; inset: 68px auto 0 0; width: 0; z-index: 3; transition: width 190ms ease; }
+      [data-panel="open"] .drawer-track { width: var(--drawer-width); box-shadow: 10px 0 25px #0008; }
+      .connection-button { font-size: 12px; gap: 5px; }
+      .settings-button { width: 34px; padding: 0; }
+      .settings-button span { display: none; }
+    }
+    @media (max-width: 390px) {
+      .market-table col:nth-child(3) { width: 83px; }
+      .market-table col:nth-child(4) { width: 68px; }
+      .market-table :is(th,td):last-child { padding-right: 8px; }
+    }
+    @media (hover: none) {
+      .add-coin { opacity: 1; }
+      .ticker-line { padding-right: 25px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0s !important; }
+      .strategy-status[data-status="running"]::before { animation: none; }
+      [data-state="connecting"] .connection-state::before { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <svg class="sr-only" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m9.5 3-.8 2.4-2 .9-2.3-.8L2 9.5l1.8 1.6v2L2 14.5l2.4 4 2.3-.8 2 .9.8 2.4h5l.8-2.4 2-.9 2.3.8 2.4-4-1.8-1.4v-2L22 9.5l-2.4-4-2.3.8-2-.9-.8-2.4Z"/></symbol>
+    <symbol id="i-exchange" viewBox="0 0 24 24"><path d="M5 5v14m0-7 7-7 5 5m-5-5 3-3m-3 17 5-5m-5 5 3 3m-3-3-7-7m8 0h.01"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 4.5 4.5"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m4-7h4"/></symbol>
+    <symbol id="i-hide" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14m7-10-3 3 3 3"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M12 4v15m-4-4 4 4 4-4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
+  </svg>
+
+  <div class="layout" id="layout" data-panel="open">
+    <div class="drawer-track">
+      <aside class="market-panel" id="market-panel" aria-labelledby="market-title">
+        <div class="market-heading">
+          <div><h2 id="market-title">Монеты</h2></div>
+          <button class="quiet collapse" id="collapse" type="button" aria-label="Свернуть панель монет" title="Свернуть панель монет" aria-controls="market-panel">
+            <svg class="icon" aria-hidden="true"><use href="#i-hide"/></svg>
+          </button>
+        </div>
+        <div class="connection-field">
+          <button class="button connection-button" id="connection-button" type="button" aria-label="Выбрать подключение" aria-expanded="false" aria-controls="connection-picker"></button>
+          <div class="connection-picker" id="connection-picker" hidden></div>
+        </div>
+        <div class="search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="coin-search" type="search" aria-label="Поиск по тикеру" placeholder="Поиск по тикеру" autocomplete="off" spellcheck="false">
+          <button class="quiet search-clear" id="search-clear" type="button" aria-label="Очистить поиск" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+          </button>
+        </div>
+        <div class="market-scroll">
+          <table class="market-table" aria-label="Монеты KuCoin Futures">
+            <colgroup><col><col><col><col></colgroup>
+            <thead>
+              <tr>
+                <th scope="col">
+                  <button class="quiet favorite" id="favorites-only" type="button" aria-label="Только избранные" aria-pressed="false" title="Только избранные">
+                    <svg class="icon" aria-hidden="true"><use href="#i-star"/></svg>
+                  </button>
+                </th>
+                <th scope="col">Тикер</th>
+                <th class="numeric" scope="col" aria-sort="descending">
+                  <button class="sort-button" data-sort="volume" type="button" aria-label="Сортировать по объёму торгов за 24 часа в USDT">
+                    <span class="sort-label">Объём 24 ч<small>USDT</small></span><svg class="icon" aria-hidden="true"><use href="#i-sort"/></svg>
+                  </button>
+                </th>
+                <th class="numeric" scope="col" aria-sort="none">
+                  <button class="sort-button" data-sort="change" type="button" aria-label="Сортировать по изменению за 24 часа в процентах">
+                    <span class="sort-label">24 ч, %</span><svg class="icon" aria-hidden="true"><use href="#i-sort"/></svg>
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody id="market-rows"></tbody>
+          </table>
+        </div>
+      </aside>
+    </div>
+
+    <main class="workspace" id="workspace">
+      <div class="workspace-head">
+        <div class="workspace-heading">
+          <button class="button show-market" id="show-market" type="button" aria-controls="market-panel" aria-expanded="true" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg> Монеты
+          </button>
+          <h1>Рабочее пространство</h1>
+        </div>
+        <button class="button settings-button" id="settings-button" type="button" aria-label="Настройки">
+          <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Настройки</span>
+        </button>
+      </div>
+      <div class="workspace-grid" id="workspace-grid"></div>
+    </main>
+  </div>
+
+  <div class="coin-card drag-preview" id="drag-preview" aria-hidden="true" hidden>
+    <div class="card-name" id="drag-preview-name"></div>
+    <div class="card-section"><h3>Стратегии</h3><div class="card-empty">Стратегий пока нет</div></div>
+  </div>
+
+  <section class="floating functions" id="function-menu" aria-label="Функции" hidden>
+    <div class="floating-title">Функции
+      <button class="quiet close-float" id="close-menu" type="button" aria-label="Закрыть функции">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </div>
+    <button class="function-option" id="spread-option" type="button" aria-expanded="false" aria-controls="quick-form">
+      <span>Лимитка за спредом</span><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg>
+    </button>
+  </section>
+
+  <section class="floating quick-form" id="quick-form" aria-labelledby="quick-title" hidden>
+    <div class="floating-title"><h2 id="quick-title" style="font: inherit">Лимитка за спредом</h2>
+      <button class="quiet close-float" id="close-form" type="button" aria-label="Закрыть быстрые настройки">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </div>
+    <form id="strategy-form">
+      <div class="form-row">
+        <fieldset class="field">
+          <legend>Направление</legend>
+          <div class="segmented">
+            <label><input class="sr-only" type="radio" name="direction" value="Лонг" checked><span>Лонг</span></label>
+            <label><input class="sr-only" type="radio" name="direction" value="Шорт"><span>Шорт</span></label>
+          </div>
+        </fieldset>
+        <label class="field"><span>Номинал, USDT</span>
+          <input type="number" name="notional" min="0.01" step="any" value="100" required>
+        </label>
+      </div>
+      <div class="form-row">
+        <label class="field"><span>Отступ, %</span>
+          <input type="number" name="offset" min="0" max="99.99" step="any" value="0.2" required>
+        </label>
+        <label class="field"><span>Порог перестановки, %</span>
+          <input type="number" name="reprice" min="0" step="any" value="0.5" required>
+        </label>
+      </div>
+      <label class="field"><span>Частичное исполнение</span>
+        <select name="partial">
+          <option value="remainder">Двигать остаток</option><option value="new">Новая заявка</option>
+        </select>
+      </label>
+      <label class="checkbox-line"><input type="checkbox" name="repeat" value="yes">Повтор после закрытия позиции</label>
+      <label class="field"><span>Порог уведомления об исполнении, %</span>
+        <input type="number" name="notify" min="0" max="100" step="any" placeholder="Необязательно">
+      </label>
+      <p class="form-note" id="strategy-edit-note" hidden>Изменения вступят в силу при следующем запуске.</p>
+      <div class="form-actions">
+        <button class="button accent-button" id="quick-action" type="submit">Готово</button>
+      </div>
+    </form>
+  </section>
+
+  <dialog class="settings" id="settings" aria-labelledby="settings-title">
+    <form id="settings-form" method="dialog">
+      <h2 id="settings-title">Настройки монеты</h2>
+      <div class="form-row">
+        <label class="field"><span>Плечо, ×</span>
+          <input type="number" name="leverage" min="1" step="1" required>
+        </label>
+        <label class="field"><span>Режим маржи</span>
+          <select name="margin"><option>Cross</option><option>Isolated</option></select>
+        </label>
+      </div>
+      <div class="margin-available"><span>Доступная маржа</span><output id="available-margin"></output></div>
+      <div class="form-actions">
+        <button class="button" id="cancel-settings" type="button">Отмена</button>
+        <button class="button accent-button" type="submit">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="settings connections-dialog" id="connections" aria-labelledby="connections-title">
+    <header class="connections-header">
+      <h2 id="connections-title">Подключения</h2>
+      <button class="quiet close-float" id="close-connections" type="button" aria-label="Закрыть подключения">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <ul class="connection-list" id="connection-list" aria-label="Список подключений"></ul>
+    <p class="form-note" id="connections-empty">Подключений пока нет</p>
+    <div class="sr-only" id="connections-status" role="status"></div>
+    <button class="button" id="add-connection" type="button" aria-expanded="false" aria-controls="exchange-list">
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg> Добавить подключение
+    </button>
+    <div class="exchange-list" id="exchange-list" aria-label="Доступные биржи" hidden></div>
+    <form class="connection-form" id="connection-form" hidden autocomplete="off">
+      <h3 id="connection-form-title">Ключ для подключения</h3>
+      <div class="brand-line" id="connection-form-exchange"></div>
+      <label class="field"><span>API-ключ</span>
+        <input id="connection-key" type="password" maxlength="256" placeholder="Тестовый ключ" required autocomplete="off" spellcheck="false">
+      </label>
+      <p class="form-note">Используйте тестовый ключ. Подключение имитируется локально.</p>
+      <div class="form-actions">
+        <button class="button" id="cancel-connection-form" type="button">Отмена</button>
+        <button class="button accent-button" id="save-connection" type="submit">Подключить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="sr-only" id="announce" role="status"></div>
+
+  <script>
+    "use strict";
+
+    const defaultExchange = { id: "kucoin-futures", name: "KuCoin Futures", shortName: "KuCoin", market: "F", icon: "exchange" };
+    const exchanges = new Map([[defaultExchange.id, defaultExchange]]);
+    const instruments = [
+      ["XBTUSDTM", 1240840000, 2.48, 98620.4, "BTCUSDTM"],
+      ["ETHUSDTM", 641520000, -1.32, 3526.78],
+      ["SOLUSDTM", 338470000, 4.16, 189.42],
+      ["XRPUSDTM", 186300000, -3.05, 2.4837],
+      ["DOGEUSDTM", 107780000, 1.73, 0.19782],
+      ["SUIUSDTM", 96540000, 5.23, 3.6452],
+      ["ADAUSDTM", 75720000, -0.84, 0.8297],
+      ["BNBUSDTM", 63980000, -3.43, 691.88],
+      ["AVAXUSDTM", 56510000, 0.57, 34.18],
+      ["LINKUSDTM", 51640000, -1.91, 23.37],
+      ["PEPEUSDTM", 38760000, -1.01, 0.00001462],
+      ["NEARUSDTM", 20350000, -6.86, 5.248],
+      ["HYPEUSDTM", 19710000, -1.6, 28.643],
+      ["ARBUSDTM", 18230000, -3.42, 0.9245],
+      ["TONUSDTM", 17360000, 2.13, 5.326],
+      ["DOTUSDTM", 16490000, -2.63, 6.316],
+      ["ENAUSDTM", 14160000, -2.09, 0.6847],
+      ["WETUSDTM", 13060000, -12.34, 0.3421]
+    ].map(([ticker, volume, change, price, alias]) => ({ ticker, volume, change, price, alias, exchange: defaultExchange.id }));
+
+    const byTicker = new Map(instruments.map(coin => [coin.ticker, coin]));
+    const cards = new Map();
+    const favorites = new Set();
+    const account = { balance: 1250, coins: new Map() };
+    const connections = new Map();
+    const connectionStates = { connecting: "Подключение…", connected: "Подключено", disconnected: "Отключено" };
+    const marketMoves = [0, -.24, -.35, -.11, .26, .43, .14, -.33, -.54, -.18, .31, .49, .08, -.42];
+    const statuses = { waiting: "Готова к запуску", running: "Работает", stopped: "Остановлена" };
+    const compactNumber = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 2 });
+    const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 8 });
+    const amount = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const dollars = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+    const wholePrice = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+    const precisePrice = new Intl.NumberFormat("ru-RU", { maximumSignificantDigits: 7 });
+    const logTime = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const percent = new Intl.NumberFormat("ru-RU", { signDisplay: "exceptZero", maximumFractionDigits: 2 });
+    const sort = { key: "volume", descending: true };
+    const $ = id => document.getElementById(id);
+    const rows = $("market-rows");
+    const search = $("coin-search");
+    const marketPanel = $("market-panel");
+    const workspace = $("workspace");
+    const grid = $("workspace-grid");
+    const dragPreview = $("drag-preview");
+    const functionMenu = $("function-menu");
+    const quickForm = $("quick-form");
+    const strategyForm = $("strategy-form");
+    const spreadOption = $("spread-option");
+    const settings = $("settings");
+    const settingsForm = $("settings-form");
+    const connectionButton = $("connection-button");
+    const connectionPicker = $("connection-picker");
+    const connectionsDialog = $("connections");
+    const connectionList = $("connection-list");
+    const connectionForm = $("connection-form");
+    const connectionKey = $("connection-key");
+    const exchangeList = $("exchange-list");
+    let floating = null;
+    let drag = null;
+    let settingsCard = null;
+    let activeConnection = null;
+    let editingConnection = null;
+    let formExchange = null;
+    let connectionNumber = 0;
+    let columns = 1;
+    let marketTick = 0;
+    let strategyId = 0;
+    const gap = 14;
+    const cardObserver = new ResizeObserver(() => requestAnimationFrame(() => {
+      layoutCards();
+      positionFloating();
+    }));
+
+    function icon(name, extraClass = "") {
+      return `<svg class="icon ${extraClass}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+    }
+
+    function instrumentLabel(label, exchange = defaultExchange) {
+      return `<span class="exchange-icon" title="${exchange.shortName}">${icon(exchange.icon)}</span>
+        <span class="market-badge" aria-hidden="true">${exchange.market}</span><span>${label}</span>`;
+    }
+
+    function flag(item) {
+      return item ? `<span class="connection-flag" style="--flag-color:${item.color}" aria-hidden="true"></span>` : "";
+    }
+
+    function announce(message) {
+      $("announce").textContent = message;
+    }
+
+    function marketRows() {
+      const query = search.value.trim().toUpperCase();
+      const favoritesOnly = $("favorites-only").getAttribute("aria-pressed") === "true";
+      const direction = sort.descending ? -1 : 1;
+      const market = connections.get(activeConnection)?.exchange || defaultExchange;
+      const listed = instruments.filter(coin => coin.exchange === market.id);
+      const matches = listed.filter(coin =>
+        (coin.ticker.includes(query) || coin.alias?.includes(query)) &&
+        (!favoritesOnly || favorites.has(coin.ticker))
+      ).sort((a, b) => direction * (a[sort.key] - b[sort.key]));
+
+      $("search-clear").hidden = search.value === "";
+      rows.closest("table").setAttribute("aria-label", `Монеты ${market.name}`);
+      rows.innerHTML = matches.map(coin => {
+        const { ticker, volume, change } = coin;
+        const added = cards.has(ticker);
+        const action = added ? `${ticker} в рабочем пространстве` : `Добавить ${ticker}`;
+        return `<tr data-ticker="${ticker}" data-available="${!added}">
+          <td><button class="quiet favorite" type="button" data-action="favorite" aria-label="Избранное: ${ticker}" aria-pressed="${favorites.has(ticker)}" title="Избранное">${icon("star")}</button></td>
+          <td class="ticker-cell"><div class="ticker-line ticker" title="${ticker}">${instrumentLabel(ticker, market)}</div>
+            <button class="quiet add-coin" type="button" data-action="add" aria-label="${action}" title="${action}" ${added ? "disabled" : ""}>${icon(added ? "check" : "plus")}</button>
+          </td>
+          <td class="numeric" title="${number.format(volume)} USDT">${compactNumber.format(volume)}</td>
+          <td class="numeric ${change < 0 ? "loss" : "gain"}">${percent.format(change)}%</td>
+        </tr>`;
+      }).join("") || `<tr class="no-matches"><td colspan="4">${favoritesOnly ? "Избранные монеты не найдены" : "Монеты не найдены"}</td></tr>`;
+    }
+
+    function setPanel(open, changeFocus = true) {
+      const showMarket = $("show-market");
+      marketPanel.inert = !open;
+      marketPanel.setAttribute("aria-hidden", String(!open));
+      $("layout").dataset.panel = open ? "open" : "closed";
+      showMarket.hidden = open;
+      showMarket.setAttribute("aria-expanded", String(open));
+      if (!open) setConnectionPicker(false);
+      if (changeFocus) (open ? search : showMarket).focus();
+    }
+
+    function setConnectionPicker(open, restoreFocus = false) {
+      connectionPicker.hidden = !open;
+      connectionButton.setAttribute("aria-expanded", String(open));
+      if (open) connectionPicker.querySelector("button:not(:disabled)").focus();
+      else if (restoreFocus) connectionButton.focus();
+    }
+
+    function renderConnections() {
+      const focused = document.activeElement;
+      const restore = connectionList.contains(focused) ? focused.dataset : null;
+      $("connections-empty").hidden = connections.size > 0;
+      connectionList.innerHTML = [...connections.values()].map(item => {
+        const { id, state, exchange } = item;
+        return `
+        <li class="connection-item" data-state="${state}" data-id="${id}">
+          ${flag(item)}
+          <div>
+            <div class="brand-line">${instrumentLabel(exchange.name, exchange)}</div>
+            <div class="connection-feedback"><span class="connection-state">${connectionStates[state]}</span></div>
+          </div>
+          <div class="connection-actions">
+            <button type="button" class="button" data-id="${id}" data-action="toggle">${state === "disconnected" ? "Подключить" : "Отключиться"}</button>
+            <button type="button" class="button icon-button" data-id="${id}" data-action="edit" aria-label="Редактировать подключение" title="Изменить API-ключ">${icon("settings")}</button>
+            <button type="button" class="button icon-button coin-remove" data-id="${id}" data-action="remove" aria-label="Удалить подключение" title="Удалить подключение">${icon("trash")}</button>
+          </div>
+        </li>`;
+      }).join("");
+      const available = [...connections.values()].filter(item => item.state === "connected");
+      const previous = connections.get(activeConnection);
+      if (!previous || previous.state === "disconnected") activeConnection = available[0]?.id ?? null;
+      const current = connections.get(activeConnection);
+      const market = current?.exchange || defaultExchange;
+      if (rows.closest("table").dataset.exchange !== market.id) {
+        rows.closest("table").dataset.exchange = market.id;
+        marketRows();
+      }
+      connectionButton.innerHTML = `${flag(current)}${instrumentLabel(market.name, market)}${icon("down", "chevron")}`;
+      connectionButton.setAttribute("aria-label", `Выбрать подключение. ${market.name}`);
+      const options = available.length ? available : [{ id: 0, exchange: defaultExchange }];
+      connectionPicker.innerHTML = options.map(item => `
+        <button class="connection-option" type="button" data-select="${item.id}" aria-pressed="${item.id === (activeConnection ?? 0)}">
+          ${item.id ? flag(item) : ""}${instrumentLabel(item.exchange.name, item.exchange)}
+          ${item.id === (activeConnection ?? 0) ? icon("check", "option-check") : ""}
+        </button>`).join("");
+      if (connectionPicker.contains(focused) || focused?.matches("#connection-picker button")) {
+        (connectionPicker.querySelector(`[data-select="${focused.dataset.select}"]`) || connectionPicker.querySelector("button")).focus();
+      }
+      if (restore) {
+        const replacement = connectionList.querySelector(`button[data-id="${restore.id}"][data-action="${restore.action}"]`);
+        (replacement || $("add-connection")).focus({ preventScroll: true });
+      }
+    }
+
+    function reportConnection(item) {
+      $("connections-status").textContent = `${item.exchange.name}. ${connectionStates[item.state]}`;
+    }
+
+    function startConnection(item) {
+      clearTimeout(item.timer);
+      item.state = "connecting";
+      item.timer = setTimeout(() => {
+        item.state = "connected";
+        renderConnections();
+        reportConnection(item);
+      }, 1200);
+      renderConnections();
+      reportConnection(item);
+    }
+
+    function hideConnectionForm(restoreFocus = false) {
+      const edit = editingConnection;
+      editingConnection = null;
+      formExchange = null;
+      exchangeList.hidden = true;
+      connectionForm.reset();
+      connectionForm.hidden = true;
+      $("add-connection").setAttribute("aria-expanded", "false");
+      if (restoreFocus) {
+        const anchor = connectionList.querySelector(`button[data-id="${edit}"][data-action="edit"]`);
+        (anchor || $("add-connection")).focus();
+      }
+    }
+
+    function showConnectionForm(exchange, id = null) {
+      editingConnection = id;
+      formExchange = exchange;
+      exchangeList.hidden = true;
+      connectionForm.reset();
+      $("connection-form-title").textContent = id ? "Изменить API-ключ" : "Ключ для подключения";
+      $("connection-form-exchange").innerHTML = instrumentLabel(exchange.name, exchange);
+      $("save-connection").textContent = id ? "Сохранить ключ" : "Подключить";
+      connectionForm.hidden = false;
+      $("add-connection").setAttribute("aria-expanded", "true");
+      connectionKey.focus();
+    }
+
+
+    function cellKey({ row, col }) {
+      return row * columns + col;
+    }
+
+    function firstFree(occupied, firstRow = 0) {
+      let index = firstRow * columns;
+      while (occupied.has(index)) index++;
+      return { row: Math.floor(index / columns), col: index % columns };
+    }
+
+    function layoutCards() {
+      columns = Math.max(1, Math.floor((grid.clientWidth + gap) / (290 + gap)));
+      const width = (grid.clientWidth - gap * (columns - 1)) / columns;
+      const positions = new Map();
+      const used = new Set();
+      for (const card of cards.values()) {
+        const preferred = card.position;
+        if (preferred.col >= columns || used.has(cellKey(preferred))) continue;
+        positions.set(card, preferred);
+        used.add(cellKey(preferred));
+      }
+      for (const card of cards.values()) {
+        if (positions.has(card)) continue;
+        const cell = firstFree(used, card.position.row);
+        positions.set(card, cell);
+        used.add(cellKey(cell));
+      }
+      const stacks = Array.from({ length: columns }, () => []);
+      for (const [card, cell] of positions) stacks[cell.col].push({ card, row: cell.row });
+      let height = 0;
+      stacks.forEach((stack, col) => {
+        let top = 0;
+        stack.sort((a, b) => a.row - b.row).forEach(({ card }, row) => {
+          card.cell = { row, col };
+          card.element.style.width = `${width}px`;
+          card.element.style.left = `${col * (width + gap)}px`;
+          card.element.style.top = `${top}px`;
+          top += card.element.offsetHeight;
+          height = Math.max(height, top);
+          top += gap;
+        });
+      });
+      grid.style.height = `${height}px`;
+    }
+
+    function dockingTarget(x, y) {
+      const bounds = grid.getBoundingClientRect();
+      const width = (bounds.width - gap * (columns - 1)) / columns;
+      if (!cards.size) {
+        return { row: 0, col: 0, left: bounds.left, top: bounds.top, width, height: 122, snap: true };
+      }
+      const tails = new Map();
+      const candidates = [];
+      const outside = (point, start, end) => Math.max(start - point, point - end, 0);
+      for (const card of cards.values()) {
+        const { row, col } = card.cell;
+        if (!tails.has(col) || tails.get(col).row < row) {
+          tails.set(col, { row, rect: card.element.getBoundingClientRect() });
+        }
+      }
+      for (const card of cards.values()) {
+        const { row, col } = card.cell;
+        const rect = card.element.getBoundingClientRect();
+        const rightTail = tails.get(col + 1);
+        const rightTop = rightTail ? rightTail.rect.bottom + gap : bounds.top;
+        if (col + 1 < columns && (!rightTail || rightTop < rect.bottom + gap)) {
+          candidates.push({
+            row: rightTail ? rightTail.row + 1 : 0, col: col + 1, top: rightTop,
+            distance: Math.hypot(x - rect.right - gap / 2, outside(y, rect.top, rect.bottom))
+          });
+        }
+        if (tails.get(col).row === row) {
+          candidates.push({
+            row: row + 1, col, top: rect.bottom + gap,
+            distance: Math.hypot(outside(x, rect.left, rect.right), y - rect.bottom - gap / 2)
+          });
+        }
+      }
+      const best = candidates.reduce((nearest, target) => target.distance < nearest.distance ? target : nearest);
+      const { row, col, top } = best;
+      const left = bounds.left + col * (width + gap);
+      const height = 122;
+      const inside = x >= left && x <= left + width && y >= top && y <= top + height;
+      return { row, col, left, top, width, height, snap: inside || best.distance < 96 };
+    }
+
+    function addCoin(ticker, moveFocus, position = null) {
+      const coin = byTicker.get(ticker);
+      if (!coin || cards.has(ticker)) return;
+      const occupied = new Set();
+      for (const card of cards.values()) {
+        card.position = card.cell;
+        occupied.add(cellKey(card.cell));
+      }
+      const card = document.createElement("article");
+      card.className = "coin-card";
+      card.dataset.ticker = ticker;
+      card.setAttribute("aria-labelledby", `card-${ticker}`);
+      card.innerHTML = `
+        <div class="card-head">
+          <h2 class="card-name" id="card-${ticker}">${instrumentLabel(ticker)}</h2>
+          <div class="card-actions">
+            <button class="button icon-button coin-settings" type="button" aria-label="Настройки ${ticker}" title="Настройки монеты">${icon("settings")}</button>
+            <button class="button icon-button coin-remove" type="button" aria-label="Удалить ${ticker}" title="Удалить монету">${icon("trash")}</button>
+            <button class="button icon-button strategy-add" type="button" aria-label="Добавить стратегию ${ticker}" title="Добавить стратегию" aria-expanded="false" aria-controls="function-menu">${icon("plus")}</button>
+          </div>
+        </div>
+        <div class="card-section">
+          <h3>Стратегии</h3>
+          <p class="card-empty">Стратегий пока нет</p>
+          <ul class="strategy-list" aria-label="Стратегии ${ticker}"></ul>
+        </div>`;
+      const plus = card.querySelector(".strategy-add");
+      plus.addEventListener("click", () => toggleFunctions(ticker, plus));
+      card.querySelector(".coin-settings").addEventListener("click", () => openSettings(ticker));
+      card.querySelector(".coin-remove").addEventListener("click", () => removeCoin(ticker));
+      const state = {
+        element: card, plus, strategies: [], coin, price: coin.price,
+        settings: account.coins.get(ticker) || { leverage: 1, margin: "Cross" }, position: position || firstFree(occupied)
+      };
+      cards.set(ticker, state);
+      grid.append(card);
+      cardObserver.observe(card);
+      layoutCards();
+      marketRows();
+      announce(`${ticker} добавлена в рабочее пространство`);
+      if (moveFocus) {
+        if (matchMedia("(max-width: 695px)").matches) setPanel(false, false);
+        plus.focus();
+      }
+    }
+
+    function removeCoin(ticker) {
+      if (floating?.ticker === ticker) closeFloating();
+      const element = cards.get(ticker).element;
+      cardObserver.unobserve(element);
+      element.remove();
+      cards.delete(ticker);
+      layoutCards();
+      marketRows();
+      announce(`${ticker} удалена из рабочего пространства`);
+      const fallback = marketPanel.inert ? $("show-market") : search;
+      (cards.values().next().value?.plus || fallback).focus({ preventScroll: true });
+    }
+
+    function positionFloating() {
+      if (!floating) return;
+      const anchor = floating.anchor.getBoundingClientRect();
+      const edge = 8;
+      const gap = 7;
+      const maxX = document.documentElement.clientWidth - edge;
+      const maxY = document.documentElement.clientHeight - edge;
+      const clamp = (value, limit, size) => Math.max(edge, Math.min(value, limit - size));
+      if (!functionMenu.hidden) {
+        functionMenu.style.left = `${clamp(anchor.left, maxX, functionMenu.offsetWidth)}px`;
+        functionMenu.style.top = `${clamp(anchor.bottom + gap, maxY, functionMenu.offsetHeight)}px`;
+      }
+      if (quickForm.hidden) return;
+
+      const adjacent = floating.strategy ? anchor : functionMenu.getBoundingClientRect();
+      const formWidth = quickForm.offsetWidth;
+      const formHeight = quickForm.offsetHeight;
+      const right = adjacent.right + gap;
+      const left = adjacent.left - gap - formWidth;
+      let x = right;
+      let y = adjacent.top;
+      if (right + formWidth > maxX) {
+        if (left >= edge) x = left;
+        else {
+          x = adjacent.left;
+          y = adjacent.bottom + gap;
+        }
+      }
+      quickForm.style.left = `${clamp(x, maxX, formWidth)}px`;
+      quickForm.style.top = `${clamp(y, maxY, formHeight)}px`;
+    }
+
+    function closeQuickForm(restoreFocus = false) {
+      if (floating?.strategy) {
+        closeFloating(restoreFocus);
+        return;
+      }
+      quickForm.hidden = true;
+      spreadOption.setAttribute("aria-expanded", "false");
+      if (restoreFocus) spreadOption.focus();
+    }
+
+    function closeFloating(restoreFocus = false) {
+      if (!floating) return;
+      quickForm.hidden = true;
+      spreadOption.setAttribute("aria-expanded", "false");
+      functionMenu.hidden = true;
+      const { anchor } = floating;
+      floating = null;
+      anchor.setAttribute("aria-expanded", "false");
+      if (restoreFocus) anchor.focus({ preventScroll: true });
+    }
+
+    function toggleFunctions(ticker, plus) {
+      if (floating?.anchor === plus) {
+        closeFloating(true);
+        return;
+      }
+      closeFloating();
+      floating = { ticker, anchor: plus };
+      functionMenu.hidden = false;
+      functionMenu.setAttribute("aria-label", `Функции ${ticker}`);
+      plus.setAttribute("aria-expanded", "true");
+      positionFloating();
+      spreadOption.focus({ preventScroll: true });
+    }
+
+    function openQuickForm() {
+      if (!floating) return;
+      const { strategy } = floating;
+      if (quickForm.hidden) {
+        strategyForm.reset();
+        if (strategy) {
+          for (const [field, value] of Object.entries(strategy.config)) {
+            if (field === "repeat") strategyForm.elements.repeat.checked = value;
+            else strategyForm.elements[field].value = value ?? "";
+          }
+        }
+        $("quick-title").textContent = strategy ? "Настройки стратегии" : "Лимитка за спредом";
+        $("quick-action").textContent = strategy ? "Сохранить" : "Готово";
+        $("strategy-edit-note").hidden = strategy?.status !== "running";
+        quickForm.hidden = false;
+        if (!strategy) spreadOption.setAttribute("aria-expanded", "true");
+        positionFloating();
+      }
+      strategyForm.querySelector('input[name="direction"]:checked').focus({ preventScroll: true });
+    }
+
+    function editStrategy(ticker, strategy, anchor) {
+      if (floating?.anchor === anchor) {
+        closeFloating(true);
+        return;
+      }
+      closeFloating();
+      floating = { ticker, strategy, anchor };
+      anchor.setAttribute("aria-expanded", "true");
+      openQuickForm();
+    }
+
+    function readStrategyConfig() {
+      const data = Object.fromEntries(new FormData(strategyForm));
+      return {
+        direction: data.direction,
+        notional: Number(data.notional),
+        offset: Number(data.offset),
+        reprice: Number(data.reprice),
+        partial: data.partial,
+        repeat: data.repeat === "yes",
+        notify: data.notify === "" ? null : Number(data.notify)
+      };
+    }
+
+    function logEvent(strategy, message) {
+      const entry = document.createElement("li");
+      const time = document.createElement("time");
+      const text = document.createElement("span");
+      const now = new Date();
+      time.dateTime = now.toISOString();
+      time.textContent = logTime.format(now);
+      text.textContent = message;
+      entry.append(time, text);
+      strategy.log.prepend(entry);
+      if (strategy.log.children.length > 60) strategy.log.lastElementChild.remove();
+      strategy.logCount.textContent = strategy.log.children.length;
+      strategy.latest.replaceChildren(entry.cloneNode(true));
+    }
+
+    function formatPrice(price) {
+      return `${(price >= 1000 ? wholePrice : precisePrice).format(price)} USDT`;
+    }
+
+    function formatVolume(volume) {
+      return `${dollars.format(volume)} USDT`;
+    }
+
+    function refreshStrategy(card, strategy) {
+      const { direction, offset } = strategy.config;
+      strategy.details.textContent = `${direction} · отступ ${number.format(offset)}%`;
+      strategy.statusLabel.dataset.status = strategy.status;
+      strategy.statusLabel.textContent = statuses[strategy.status];
+      strategy.toggle.textContent = strategy.status === "running" ? "Остановить" : "Запустить";
+      strategy.toggle.setAttribute("aria-label", `${strategy.toggle.textContent} стратегию ${strategy.id} · ${card.coin.ticker}`);
+      refreshMetrics(card, strategy);
+    }
+
+    function refreshMetrics(card, strategy) {
+      const { cycle, metrics } = strategy;
+      function show(field, value) {
+        if (metrics[field].textContent !== value) metrics[field].textContent = value;
+      }
+      show("market", formatPrice(card.price));
+      show("limit", cycle?.orderOpen ? formatPrice(cycle.limit) : "—");
+      const current = cycle?.orderOpen ? cycle.remaining : 0;
+      show("order", `${formatVolume(current)} (${formatVolume(cycle?.total ?? strategy.config.notional)})`);
+      const filled = cycle?.filled ?? 0;
+      const progress = cycle ? dollars.format(100 * filled / cycle.total) : "0";
+      show("filled", `${progress}% · ${formatVolume(filled)}`);
+    }
+
+    function setOrderPrice(card, cycle) {
+      const sign = cycle.config.direction === "Лонг" ? -1 : 1;
+      cycle.limit = Number((card.price * (1 + sign * cycle.config.offset / 100)).toPrecision(7));
+      cycle.reference = card.price;
+    }
+
+    function placeOrder(card, strategy) {
+      const cycle = { config: strategy.runningConfig, filled: 0, orderOpen: true, notified: false };
+      setOrderPrice(card, cycle);
+      cycle.total = cycle.remaining = cycle.config.notional;
+      strategy.cycle = cycle;
+      logEvent(strategy, `Лимитка выставлена по ${formatPrice(cycle.limit)} · объём ${formatVolume(cycle.total)}`);
+    }
+
+    function toggleStrategy(card, strategy) {
+      if (strategy.status === "running") {
+        strategy.status = "stopped";
+        if (strategy.cycle.orderOpen) logEvent(strategy, "Лимитка снята");
+        strategy.cycle.orderOpen = false;
+        logEvent(strategy, "Стратегия остановлена");
+      } else {
+        strategy.status = "running";
+        strategy.runningConfig = strategy.config;
+        placeOrder(card, strategy);
+      }
+      refreshStrategy(card, strategy);
+      updateAvailableMargin();
+      announce(`${card.coin.ticker}, стратегия ${strategy.id}. ${statuses[strategy.status]}`);
+    }
+
+    function advanceStrategy(card, strategy) {
+      const cycle = strategy.cycle;
+      if (!cycle.orderOpen) {
+        if (cycle.config.repeat && marketTick >= cycle.closedAt) {
+          logEvent(strategy, "Позиция закрыта");
+          placeOrder(card, strategy);
+        }
+        return;
+      }
+      const { direction, reprice, partial, notify } = cycle.config;
+      const crosses = direction === "Лонг" ? card.price <= cycle.limit : card.price >= cycle.limit;
+      if (crosses) {
+        const fill = Math.min(cycle.remaining, cycle.total * 0.34);
+        cycle.remaining -= fill;
+        cycle.filled = cycle.total - cycle.remaining;
+        const filledPercent = 100 * cycle.filled / cycle.total;
+        if (cycle.remaining === 0) {
+          cycle.orderOpen = false;
+          cycle.closedAt = marketTick + 5;
+          logEvent(strategy, `Лимитка исполнена · ${formatVolume(cycle.total)}`);
+        } else {
+          logEvent(strategy, `Исполнено +${formatVolume(fill)} · остаток ${formatVolume(cycle.remaining)}`);
+        }
+        if (notify !== null && !cycle.notified && filledPercent >= notify) {
+          cycle.notified = true;
+          logEvent(strategy, `Уведомление · исполнено ${number.format(filledPercent)}%`);
+        }
+        return;
+      }
+      const change = Math.abs(card.price / cycle.reference - 1) * 100;
+      if (change && change >= reprice) {
+        setOrderPrice(card, cycle);
+        const action = cycle.filled && partial === "new" ? "Новая лимитка на остаток" : "Лимитка переставлена";
+        logEvent(strategy, `${action} · ${formatPrice(cycle.limit)} · объём ${formatVolume(cycle.remaining)}`);
+      }
+    }
+
+    function advanceMarket() {
+      marketTick++;
+      const move = marketMoves[marketTick % marketMoves.length] / 100;
+      for (const card of cards.values()) {
+        card.price = Number((card.coin.price * (1 + move)).toPrecision(7));
+        for (const strategy of card.strategies) {
+          if (strategy.status === "running") advanceStrategy(card, strategy);
+          refreshMetrics(card, strategy);
+        }
+      }
+    }
+
+    function addStrategy(ticker, config) {
+      const card = cards.get(ticker);
+      const item = document.createElement("li");
+      const id = ++strategyId;
+      item.className = "strategy";
+      item.innerHTML = `
+        <div class="strategy-head">
+          <div><div class="strategy-name">Лимитка за спредом</div><div class="strategy-details"></div></div>
+          <div class="strategy-toolbar">
+            <button type="button" class="quiet strategy-edit" aria-label="Настроить стратегию ${id}" title="Настроить стратегию" aria-expanded="false" aria-controls="quick-form">${icon("settings")}</button>
+            <button type="button" class="quiet strategy-remove" aria-label="Удалить стратегию ${id}" title="Удалить стратегию">${icon("trash")}</button>
+          </div>
+        </div>
+        <div class="strategy-run">
+          <span class="strategy-status"></span>
+          <button class="button strategy-toggle" type="button"></button>
+        </div>
+        <dl class="strategy-metrics">
+          <div><dt>Рыночная цена</dt><dd data-metric="market"></dd></div>
+          <div><dt>Цена лимитки</dt><dd data-metric="limit"></dd></div>
+          <div class="wide-metric"><dt>Объём заявки</dt><dd data-metric="order"></dd></div>
+          <div class="wide-metric"><dt>Исполнено</dt><dd data-metric="filled"></dd></div>
+        </dl>
+        <div>
+          <details class="journal">
+            <summary class="journal-title">Журнал событий <span class="journal-count"></span></summary>
+            <ol class="strategy-log" aria-label="Журнал стратегии ${id}" tabindex="0"></ol>
+          </details>
+          <ol class="strategy-log latest-event" aria-label="Последнее событие стратегии ${id}"></ol>
+        </div>`;
+      const strategy = {
+        id, config, status: "waiting", cycle: null,
+        details: item.querySelector(".strategy-details"),
+        statusLabel: item.querySelector(".strategy-status"),
+        toggle: item.querySelector(".strategy-toggle"),
+        log: item.querySelector(".journal .strategy-log"),
+        logCount: item.querySelector(".journal-count"),
+        latest: item.querySelector(".latest-event"),
+        metrics: Object.fromEntries([...item.querySelectorAll("[data-metric]")].map(node => [node.dataset.metric, node]))
+      };
+      const edit = item.querySelector(".strategy-edit");
+      edit.addEventListener("click", () => editStrategy(ticker, strategy, edit));
+      strategy.toggle.addEventListener("click", () => toggleStrategy(card, strategy));
+      item.querySelector(".strategy-remove").addEventListener("click", () => {
+        if (floating?.strategy === strategy) closeFloating();
+        card.strategies.splice(card.strategies.indexOf(strategy), 1);
+        item.remove();
+        card.element.querySelector(".card-empty").hidden = card.strategies.length !== 0;
+        updateAvailableMargin();
+        card.plus.focus({ preventScroll: true });
+        announce(`Стратегия ${id} удалена`);
+      });
+      card.strategies.push(strategy);
+      card.element.querySelector(".card-empty").hidden = true;
+      card.element.querySelector(".strategy-list").append(item);
+      refreshStrategy(card, strategy);
+      logEvent(strategy, "Стратегия добавлена");
+      announce(`Стратегия добавлена для ${ticker}. Готова к запуску`);
+    }
+
+    function updateAvailableMargin() {
+      let reserved = 0;
+      for (const card of cards.values()) {
+        for (const strategy of card.strategies) {
+          if (strategy.status === "running") reserved += strategy.runningConfig.notional / card.settings.leverage;
+        }
+      }
+      $("available-margin").textContent = `$${amount.format(Math.max(0, account.balance - reserved))}`;
+    }
+
+    function openSettings(ticker) {
+      closeFloating();
+      settingsCard = cards.get(ticker);
+      const data = settingsCard.settings;
+      $("settings-title").textContent = `Настройки ${ticker}`;
+      settingsForm.elements.leverage.value = data.leverage;
+      settingsForm.elements.margin.value = data.margin;
+      updateAvailableMargin();
+      settings.showModal();
+    }
+
+    function dragTargetAt(x, y) {
+      const bounds = workspace.getBoundingClientRect();
+      const inside = x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
+      if (!inside || marketPanel.contains(document.elementFromPoint(x, y))) return null;
+      return dockingTarget(x, y);
+    }
+
+    function moveDrag(event) {
+      if (drag?.pointer !== event.pointerId) return;
+      const { clientX: x, clientY: y } = event;
+      if (dragPreview.hidden) {
+        if (Math.hypot(x - drag.startX, y - drag.startY) < 6) return;
+        rows.setPointerCapture(event.pointerId);
+        closeFloating();
+        drag.row.classList.add("is-dragging");
+        document.body.classList.add("is-dragging");
+        $("drag-preview-name").innerHTML = instrumentLabel(drag.ticker);
+        dragPreview.hidden = false;
+      }
+
+      const target = dragTargetAt(x, y);
+      const snapped = target?.snap;
+      const width = target?.width ?? 180;
+      const height = target ? (snapped ? target.height : 122) : 38;
+      const left = snapped ? target.left : Math.max(4, Math.min(x - 30, innerWidth - width - 4));
+      const top = snapped ? target.top : Math.max(4, Math.min(y - 17, innerHeight - height - 4));
+      dragPreview.dataset.shape = target ? "card" : "row";
+      dragPreview.dataset.snapped = String(Boolean(snapped));
+      dragPreview.style.width = `${width}px`;
+      dragPreview.style.height = `${height}px`;
+      dragPreview.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+    }
+
+    function endDrag() {
+      if (!drag) return;
+      const { pointer, row } = drag;
+      drag = null;
+      if (rows.hasPointerCapture(pointer)) rows.releasePointerCapture(pointer);
+      row.classList.remove("is-dragging");
+      document.body.classList.remove("is-dragging");
+      dragPreview.hidden = true;
+    }
+
+    search.addEventListener("input", marketRows);
+    $("search-clear").addEventListener("click", () => {
+      search.value = "";
+      marketRows();
+      search.focus();
+    });
+    $("favorites-only").addEventListener("click", event => {
+      const button = event.currentTarget;
+      button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+      marketRows();
+    });
+    document.querySelectorAll("[data-sort]").forEach(button => button.addEventListener("click", () => {
+      const key = button.dataset.sort;
+      sort.descending = key === sort.key ? !sort.descending : true;
+      sort.key = key;
+      document.querySelectorAll("th[aria-sort]").forEach(th => th.setAttribute("aria-sort", "none"));
+      button.closest("th").setAttribute("aria-sort", sort.descending ? "descending" : "ascending");
+      marketRows();
+    }));
+    rows.addEventListener("click", event => {
+      const button = event.target.closest("[data-action]");
+      if (!button) return;
+      const { ticker } = button.closest("tr").dataset;
+      if (button.dataset.action === "add") {
+        addCoin(ticker, true);
+        return;
+      }
+      if (favorites.has(ticker)) favorites.delete(ticker);
+      else favorites.add(ticker);
+      marketRows();
+      const replacement = rows.querySelector(`tr[data-ticker="${ticker}"] .favorite`);
+      (replacement || $("favorites-only")).focus({ preventScroll: true });
+    });
+    rows.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch" || event.target.closest("button")) return;
+      const row = event.target.closest('tr[data-available="true"]');
+      if (!row) return;
+      drag = { row, ticker: row.dataset.ticker, pointer: event.pointerId, startX: event.clientX, startY: event.clientY };
+    });
+    window.addEventListener("pointermove", moveDrag);
+    window.addEventListener("pointerup", event => {
+      if (drag?.pointer !== event.pointerId) return;
+      const { ticker } = drag;
+      const target = dragPreview.hidden ? null : dragTargetAt(event.clientX, event.clientY);
+      endDrag();
+      if (target) addCoin(ticker, false, { row: target.row, col: target.col });
+    });
+    window.addEventListener("pointercancel", event => {
+      if (drag?.pointer === event.pointerId) endDrag();
+    });
+    window.addEventListener("blur", endDrag);
+
+    $("collapse").addEventListener("click", () => setPanel(false));
+    $("show-market").addEventListener("click", () => setPanel(true));
+    connectionButton.addEventListener("click", () => setConnectionPicker(connectionPicker.hidden));
+    connectionPicker.addEventListener("click", event => {
+      const button = event.target.closest("[data-select]");
+      if (!button) return;
+      activeConnection = Number(button.dataset.select) || null;
+      renderConnections();
+      setConnectionPicker(false);
+      setPanel(true);
+    });
+    $("close-menu").addEventListener("click", () => closeFloating(true));
+    $("close-form").addEventListener("click", () => closeQuickForm(true));
+    spreadOption.addEventListener("click", openQuickForm);
+    strategyForm.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!floating) return;
+      const { ticker, strategy } = floating;
+      const config = readStrategyConfig();
+      if (strategy) {
+        strategy.config = config;
+        refreshStrategy(cards.get(ticker), strategy);
+        logEvent(strategy, "Настройки сохранены");
+      } else {
+        addStrategy(ticker, config);
+      }
+      closeFloating(true);
+    });
+    document.addEventListener("click", event => {
+      const target = event.target;
+      if (!target.closest(".connection-field")) setConnectionPicker(false);
+      if (!target.closest("#function-menu, #quick-form, .strategy-add, .strategy-edit")) closeFloating();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || settings.open || connectionsDialog.open) return;
+      if (drag) endDrag();
+      else if (!quickForm.hidden) closeQuickForm(true);
+      else if (floating) closeFloating(true);
+      else if (!connectionPicker.hidden) setConnectionPicker(false, true);
+      else return;
+      event.preventDefault();
+    });
+    window.addEventListener("resize", positionFloating);
+    workspace.addEventListener("scroll", positionFloating, { passive: true });
+    $("layout").addEventListener("transitionend", positionFloating);
+
+    $("settings-button").addEventListener("click", () => {
+      closeFloating();
+      setConnectionPicker(false);
+      connectionsDialog.showModal();
+      $("add-connection").focus();
+    });
+    $("add-connection").addEventListener("click", () => {
+      if (!exchangeList.hidden) {
+        hideConnectionForm(true);
+        return;
+      }
+      hideConnectionForm();
+      exchangeList.hidden = false;
+      $("add-connection").setAttribute("aria-expanded", "true");
+      exchangeList.querySelector("button").focus();
+    });
+    exchangeList.innerHTML = [...exchanges.values()].map(exchange => `
+      <button class="connection-option" type="button" data-exchange="${exchange.id}">${instrumentLabel(exchange.name, exchange)}</button>`).join("");
+    exchangeList.addEventListener("click", event => {
+      const option = event.target.closest("[data-exchange]");
+      if (option) showConnectionForm(exchanges.get(option.dataset.exchange));
+    });
+    $("close-connections").addEventListener("click", () => connectionsDialog.close());
+    $("cancel-connection-form").addEventListener("click", () => hideConnectionForm(true));
+    connectionsDialog.addEventListener("close", () => hideConnectionForm());
+    connectionForm.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!connectionKey.value.trim()) {
+        connectionKey.value = "";
+        connectionKey.reportValidity();
+        return;
+      }
+      const existing = connections.get(editingConnection);
+      if (existing) {
+        if (existing.state !== "disconnected") startConnection(existing);
+        else $("connections-status").textContent = "Ключ подключения обновлён";
+      } else if (formExchange) {
+        const id = ++connectionNumber;
+        const hue = ((id * 137.507764 + 60) % 360).toFixed(7);
+        const item = { id, exchange: formExchange, color: `hsl(${hue} 72% 66%)` };
+        connections.set(item.id, item);
+        startConnection(item);
+      }
+      hideConnectionForm(true);
+    });
+    connectionList.addEventListener("click", event => {
+      const button = event.target.closest("button[data-action]");
+      if (!button) return;
+      const item = connections.get(Number(button.dataset.id));
+      switch (button.dataset.action) {
+        case "edit":
+          showConnectionForm(item.exchange, item.id);
+          break;
+        case "remove":
+          clearTimeout(item.timer);
+          connections.delete(item.id);
+          if (editingConnection === item.id) hideConnectionForm();
+          renderConnections();
+          $("connections-status").textContent = "Подключение удалено";
+          break;
+        case "toggle":
+          if (item.state === "disconnected") startConnection(item);
+          else {
+            clearTimeout(item.timer);
+            item.state = "disconnected";
+            renderConnections();
+            reportConnection(item);
+          }
+          break;
+      }
+    });
+    $("cancel-settings").addEventListener("click", () => settings.close());
+    settingsForm.addEventListener("submit", event => {
+      event.preventDefault();
+      const { leverage, margin } = Object.fromEntries(new FormData(settingsForm));
+      const data = { leverage: Number(leverage), margin };
+      settingsCard.settings = data;
+      account.coins.set(settingsCard.coin.ticker, data);
+      settings.close();
+      announce("Настройки сохранены");
+    });
+
+    renderConnections();
+    setPanel(true, false);
+    layoutCards();
+    cardObserver.observe(grid);
+    setInterval(advanceMarket, 1000);
+  </script>
+</body>
+</html>

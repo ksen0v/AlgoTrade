@@ -1,0 +1,15 @@
+.local/
+.vs/
+**/bin/
+**/obj/
+*.user
+*.suo
+*.log
+*.pfx
+.env*
+*.key
+*.dpapi
+state*.json*
+artifacts/
+Releases/
+TestResults/
