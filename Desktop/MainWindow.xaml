@@ -1,0 +1,110 @@
+<Window x:Class="AlgoTrade.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:AlgoTrade"
+ Title="AlgoTrade" Width="1340" Height="820" MinWidth="830" MinHeight="480" WindowStartupLocation="CenterScreen"
+ Style="{StaticResource Shell}" Background="{StaticResource base}">
+ <Window.Resources>
+  <Style TargetType="Button" x:Key="Bare" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
+   <Setter Property="Padding" Value="2"/><Setter Property="Foreground" Value="{StaticResource muted}"/>
+   <Setter Property="MinHeight" Value="24"/>
+  </Style>
+ </Window.Resources>
+ <DockPanel>
+  <Border x:Name="Drawer" DockPanel.Dock="Left" Width="430" Background="{StaticResource panel}" BorderThickness="0,0,1,0" BorderBrush="{StaticResource line}" ClipToBounds="True">
+   <DockPanel x:Name="Market" Width="429" HorizontalAlignment="Left">
+    <Grid DockPanel.Dock="Top" Margin="17,15,17,13">
+     <TextBlock Text="Монеты" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     <Button x:Name="CollapseDrawer" FontFamily="Segoe Fluent Icons" Content="&#xE89F;" Width="33" HorizontalAlignment="Right" ToolTip="Свернуть панель монет"/>
+    </Grid>
+    <Button x:Name="Picker" DockPanel.Dock="Top" Margin="16,0,16,10" HorizontalContentAlignment="Stretch"/>
+    <Grid DockPanel.Dock="Top" Margin="16,0,16,13">
+     <TextBox x:Name="Search" Padding="34,4,32,4" MinHeight="36" AutomationProperties.Name="Поиск по тикеру"/>
+     <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons" Foreground="{StaticResource muted}" Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+     <TextBlock x:Name="Hint" Text="Поиск по тикеру" FontSize="13" Foreground="{StaticResource muted}" Margin="35,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+     <Button x:Name="ClearSearch" Style="{StaticResource Bare}" Content="×" Visibility="Collapsed" Width="32" HorizontalAlignment="Right" ToolTip="Очистить"/>
+    </Grid>
+    <Border DockPanel.Dock="Top" Background="{StaticResource surface}" BorderThickness="0,1,0,1" BorderBrush="{StaticResource line}" Height="37" Padding="7,0,11,0">
+     <DockPanel>
+      <Button x:Name="OnlyStars" Style="{StaticResource Bare}" ToolTip="Только избранные" Content="☆" FontSize="20" Width="30"/>
+      <Button x:Name="ByChange" DockPanel.Dock="Right" Style="{StaticResource Bare}" FontSize="12" Width="87" HorizontalContentAlignment="Right"/>
+      <Button x:Name="ByVolume" DockPanel.Dock="Right" Style="{StaticResource Bare}" FontSize="12" Width="105" HorizontalContentAlignment="Right"/>
+      <Button x:Name="ByName" Style="{StaticResource Bare}" FontSize="12" HorizontalContentAlignment="Left" Margin="7,0,0,0"/>
+     </DockPanel>
+    </Border>
+    <Grid>
+     <ListBox x:Name="Coins" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+              VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True" AutomationProperties.Name="Контракты KuCoin Futures">
+      <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Template">
+         <Setter.Value><ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="bg" Background="Transparent" BorderBrush="#70334155" BorderThickness="0,0,0,1">
+           <ContentPresenter/>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bg" Property="Background" Value="#253044"/></Trigger>
+           <Trigger Property="IsSelected" Value="True"><Setter TargetName="bg" Property="Background" Value="#253044"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate></Setter.Value>
+        </Setter>
+       </Style>
+      </ListBox.ItemContainerStyle>
+      <ListBox.ItemTemplate>
+       <DataTemplate>
+        <DockPanel Height="34" Margin="7,0,6,0" Cursor="Hand" PreviewMouseLeftButtonDown="MouseDownCoin"
+           TextElement.Foreground="{StaticResource ink}" TextElement.FontSize="12">
+         <Button Content="{Binding Star}" Foreground="{Binding StarColor}" Style="{StaticResource Bare}" Width="30" FontSize="19" Click="Favorite" ToolTip="В избранное"/>
+         <TextBlock DockPanel.Dock="Right" Text="{Binding Change}" Foreground="{Binding ChangeColor}" Width="87" FontFamily="Cascadia Mono, Consolas" TextAlignment="Right" VerticalAlignment="Center"/>
+         <TextBlock DockPanel.Dock="Right" Text="{Binding Volume}" ToolTip="{Binding FullVolume}" Width="105" FontFamily="Cascadia Mono, Consolas" TextAlignment="Right" VerticalAlignment="Center"/>
+         <Path Margin="9,0,6,0" Data="M5 5v14m0-7 7-7 5 5m-5-5 3-3m-3 17 5-5m-5 5 3 3m-3-3-7-7m8 0h.01" Stroke="#75E3C9" Stretch="Uniform" StrokeThickness="1.8" Width="15" Height="17"/>
+         <Border Background="#24EC4899" CornerRadius="4" Width="17" Height="17">
+          <TextBlock Text="F" FontSize="11" Foreground="{StaticResource pink}" FontWeight="Bold" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+         </Border>
+         <Button DockPanel.Dock="Right" Content="{Binding Sign}" IsEnabled="{Binding CanAdd}" Width="24" FontSize="16" Click="AddFromRow" ToolTip="Добавить в рабочее пространство">
+          <Button.Style><Style TargetType="Button" BasedOn="{StaticResource Bare}">
+           <Setter Property="Opacity" Value="0"/><Setter Property="Foreground" Value="{StaticResource pink}"/>
+           <Style.Triggers>
+            <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True"><Setter Property="Opacity" Value="1"/></DataTrigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Opacity" Value="1"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="1"/></Trigger>
+           </Style.Triggers>
+          </Style></Button.Style>
+         </Button>
+         <TextBlock Text="{Binding Symbol}" Margin="7,0,0,0" ToolTip="{Binding Symbol}" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        </DockPanel>
+       </DataTemplate>
+      </ListBox.ItemTemplate>
+     </ListBox>
+     <TextBlock x:Name="Empty" Text="Загрузка контрактов…" Foreground="{StaticResource muted}" Margin="17,20" VerticalAlignment="Top" TextWrapping="Wrap" IsHitTestVisible="False"/>
+    </Grid>
+   </DockPanel>
+  </Border>
+  <Grid x:Name="Work" AllowDrop="True">
+   <Grid.Background>
+    <DrawingBrush TileMode="Tile" Viewport="14,5,20,20" ViewportUnits="Absolute" Viewbox="0,0,20,20" ViewboxUnits="Absolute">
+     <DrawingBrush.Drawing>
+      <DrawingGroup>
+       <GeometryDrawing Brush="#121212"><GeometryDrawing.Geometry><RectangleGeometry Rect="0,0,20,20"/></GeometryDrawing.Geometry></GeometryDrawing>
+       <GeometryDrawing Brush="#80334155"><GeometryDrawing.Geometry><EllipseGeometry Center="10,10" RadiusX=".85" RadiusY=".85"/></GeometryDrawing.Geometry></GeometryDrawing>
+      </DrawingGroup>
+     </DrawingBrush.Drawing>
+    </DrawingBrush>
+   </Grid.Background>
+   <DockPanel Margin="24,21,15,10">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,9,23">
+     <Button x:Name="Settings" DockPanel.Dock="Right" Background="#17191E" Height="35">
+      <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE713;" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Настройки"/></StackPanel>
+     </Button>
+     <Button x:Name="Reveal" Content="◧  Монеты" Margin="0,0,13,0" Visibility="Collapsed"/>
+     <TextBlock x:Name="Heading" Text="Рабочее пространство" FontWeight="SemiBold" FontSize="27" VerticalAlignment="Center"/>
+    </DockPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <local:CardGrid x:Name="Cards" Margin="0,0,9,14" VerticalAlignment="Top"/>
+    </ScrollViewer>
+   </DockPanel>
+   <Border x:Name="PreviewCard" BorderBrush="{StaticResource accent}" Background="#EE2A2435" CornerRadius="11" Padding="12" HorizontalAlignment="Left" VerticalAlignment="Top" Width="300" Height="122" BorderThickness="1" IsHitTestVisible="False" Visibility="Collapsed"/>
+   <StackPanel x:Name="Banners" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="20" Width="340"/>
+  </Grid>
+ </DockPanel>
+</Window>
