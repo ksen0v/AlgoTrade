@@ -33,6 +33,32 @@ var sell = Pricing.Calculate(instrument, offers, p with { Offset = .2m, Side = D
 Check(buy.Price == 99.8m && sell.Price == 100.3m && sell.Size == 99, "outward ticks and ask/bid");
 Check(Pricing.Calculate(instrument with { Lot = 7 }, offers, p, 0).Size == 98, "lot rounding");
 Check(!Pricing.Moved(buy, new(100.5m, 150), p) && Pricing.Moved(buy, new(99.5m, 100), p), "both directions on bid");
+var gridContract = instrument with { Tick = .01m, Multiplier = .001m };
+var grid = GridPlan.Calculate(gridContract, new(100, 101), Direction.Long, 2, 3, 100, 5);
+Check(grid.Reference == 100 && grid.Levels.Select(x => x.Price).SequenceEqual([98m, 97.75m, 97.5m, 97.25m, 97m]),
+    "grid long uses one bid and includes both bounds");
+Check(grid.Actual <= 100 && grid.Unallocated < .098m && grid.Levels.All(x => Math.Abs(x.Value - 20) < .098m),
+    "grid equal nominal allocation with a shared cap");
+var shorts = GridPlan.Calculate(gridContract with { Lot = 3 }, new(99, 100), Direction.Short, 2, 3, 100, 5);
+Check(shorts.Reference == 100 && shorts.Levels.Select(x => x.Price).SequenceEqual([102m, 102.25m, 102.5m, 102.75m, 103m])
+    && shorts.Levels.All(x => x.Size % 3 == 0) && shorts.Actual <= 100, "grid short uses ask and lot step");
+foreach (var side in new[] { Direction.Long, Direction.Short })
+{
+    for (int n = 2; n <= 50; n++)
+    {
+        var plan = GridPlan.Calculate(gridContract, offers, side, 2, 3, 100, n);
+        if (plan.Actual > 100 || plan.Levels.Select(x => x.Price).Distinct().Count() != n ||
+            plan.Levels.Any(x => x.Price % gridContract.Tick != 0 || x.Size <= 0 ||
+                Math.Abs(x.Price - plan.Reference) * 100 / plan.Reference is < 2m or > 3m))
+            throw new Exception($"Invalid grid for {side} / {n}");
+    }
+    Check(true, $"grid {side} tick bounds and distinct prices for 2–50 levels");
+}
+try { GridPlan.Calculate(instrument, offers, Direction.Long, 2, 2.01m, 100, 5); throw new Exception("Duplicate levels"); }
+catch (Rejected) { Check(true, "grid cannot collapse into one tick"); }
+try { GridPlan.Calculate(instrument, offers, Direction.Short, 2, 3, 1, 5); throw new Exception("Zero lot"); }
+catch (Rejected) { Check(true, "grid cannot contain zero quantity"); }
+
 var fixture = new Fixture(p);
 var (r, engine, api) = (fixture.Rule, fixture.Engine, fixture.Api);
 engine.Start();
