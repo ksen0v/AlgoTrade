@@ -1,0 +1,158 @@
+using System.Text.Json;
+using AlgoTrade.Core;
+
+namespace AlgoTrade.KuCoin;
+
+public sealed class Exchange(Credentials? keys = null, HttpClient? client = null) : IExchange, IDisposable
+{
+    internal const string HedgeAdvice = "Включите Hedge Mode в KuCoin Futures → Preferences → Position Mode. Сначала закройте позиции и снимите заявки.";
+    private readonly Rest api = new(keys, client);
+    private readonly SemaphoreSlim changes = new(1);
+    private Feed? feed;
+    public void Watch(IEnumerable<string> symbols, Action<string?, string?> changed)
+    {
+        feed ??= new Feed(api, changed);
+        feed.Watch(symbols);
+    }
+    public bool Ready(string symbol) => feed?.Ready(symbol) == true;
+    public Book? Latest(string symbol) => feed?.Latest(symbol);
+    public string? FeedError => feed?.Error;
+    public void Dispose() => feed?.Dispose();
+
+    private static bool Tradable(JsonElement c) =>
+        c.Str("status") == "Open" && c.Str("quoteCurrency") == "USDT" && c.Str("settleCurrency") == "USDT"
+        && c.Str("type") == "FFWCSX" && c.Str("marketStage") == "NORMAL" &&
+        c.GetProperty("expireDate").ValueKind == JsonValueKind.Null && !c.GetProperty("isInverse").GetBoolean()
+        && c.Str("symbol").EndsWith("USDTM", StringComparison.Ordinal);
+
+    private static Contract Parse(JsonElement c)
+    {
+        if (!Tradable(c)) throw new Rejected("Контракт недоступен для обычной торговли.");
+        var result = new Contract(c.Str("symbol"), c.Num("tickSize"), c.Int("lotSize"), c.Num("multiplier"),
+            c.Str("turnoverOf24h") == "" ? 0 : c.Num("turnoverOf24h"),
+            c.Str("priceChgPct") == "" ? 0 : c.Num("priceChgPct") * 100,
+            (int)c.Num("maxLeverage"), c.GetProperty("supportCross").GetBoolean(), c.Int("maxOrderQty"));
+        if (result.Tick <= 0 || result.Lot <= 0 || result.Multiplier <= 0) throw new IOException("Contract");
+        return result;
+    }
+
+    public async Task<Contract[]> Contracts()
+    {
+        var list = await api.Call("/api/v1/contracts/active", auth: false);
+        return list.EnumerateArray().Where(Tradable).Select(Parse).ToArray();
+    }
+
+    public async Task<Contract> Instrument(string symbol)
+    {
+        var c = Parse(await api.Call("/api/v1/contracts/" + Uri.EscapeDataString(symbol), auth: false));
+        return c.Symbol == symbol ? c : throw new IOException("Symbol");
+    }
+
+    public async Task<Book> Book(string symbol)
+    {
+        var b = await api.Call("/api/v1/ticker?symbol=" + Uri.EscapeDataString(symbol), auth: false);
+        if (b.Str("symbol") != symbol) throw new IOException("Ticker");
+        return new(b.Num("bestBidPrice"), b.Num("bestAskPrice"));
+    }
+
+    public async Task<decimal> Balance() =>
+        (await api.Call("/api/v1/account-overview?currency=USDT")).Num("availableMargin");
+
+    private async Task<bool> Hedge() =>
+        (await api.Call("/api/v2/position/getPositionMode")).Str("positionMode") == "1";
+
+    public async Task<Account> Verify()
+    {
+        var mode = await api.Call("/api/ua/v2/account/mode", general: true);
+        if (mode.Str("selfAccountMode") != "CLASSIC")
+            throw new Rejected("Поддерживается только KuCoin Classic. UTA требует отдельного API.");
+        var info = await api.Call("/api/v1/user/api-key", general: true);
+        if (!info.Str("permission").Split(',', StringSplitOptions.TrimEntries).Contains("Futures", StringComparer.OrdinalIgnoreCase))
+            throw new Rejected("У ключа нет разрешения Futures.");
+        if (info.Str("uid").Length == 0) throw new IOException("UID");
+        return new(info.Str("uid"), await Balance(), await Hedge());
+    }
+
+    private async Task<JsonElement> Positions(string symbol)
+    {
+        var positions = await api.Call("/api/v2/position?symbol=" + Uri.EscapeDataString(symbol));
+        foreach (var row in positions.EnumerateArray())
+            if (row.Str("symbol") != symbol || row.Str("positionSide") is not ("LONG" or "SHORT"))
+                throw new Rejected(HedgeAdvice);
+        return positions;
+    }
+
+    public async Task<long> Position(string symbol, Direction side)
+    {
+        var rows = await Positions(symbol);
+        return rows.EnumerateArray().Where(x => x.Str("positionSide") == side.Value())
+            .Sum(x => Math.Abs(x.Int("currentQty")));
+    }
+
+    public async Task Prepare(Card card, bool allowChanges)
+    {
+        await changes.WaitAsync();
+        try
+        {
+            if (!await Hedge()) throw new Rejected(HedgeAdvice);
+            string symbol = card.Symbol, suffix = "?symbol=" + Uri.EscapeDataString(symbol);
+            var marginMode = card.Margin.ToString().ToUpperInvariant();
+            async Task<string> Mode() => (await api.Call("/api/v2/position/getMarginMode" + suffix)).Str("marginMode");
+            async Task<decimal> Cross() => (await api.Call("/api/v2/getCrossUserLeverage" + suffix)).Num("leverage");
+            async Task EnsureIdle()
+            {
+                if (!allowChanges) throw new Rejected("Параметры на KuCoin изменились. Проверьте и запустите заново.");
+                if ((await Positions(symbol)).EnumerateArray().Any(x => x.Int("currentQty") != 0) ||
+                    (await api.Call("/api/v1/orders" + suffix + "&status=active")).Int("totalNum") != 0)
+                    throw new Rejected("На контракте есть позиции или заявки. Согласуйте режим и плечо на KuCoin.");
+            }
+            if (await Mode() != marginMode)
+            {
+                await EnsureIdle();
+                await api.Call("/api/v2/position/changeMarginMode", "POST", new { symbol, marginMode });
+                if (await Mode() != marginMode) throw new Rejected("Режим маржи не подтверждён.");
+            }
+            if (card.Margin == Margin.Cross && await Cross() != card.Leverage)
+            {
+                await EnsureIdle();
+                await api.Call("/api/v2/changeCrossUserLeverage", "POST", new { symbol, leverage = card.Leverage.ToString() });
+                if (await Cross() != card.Leverage) throw new Rejected("Плечо Cross не подтверждено.");
+            }
+        }
+        finally { changes.Release(); }
+    }
+
+    public async Task<string> Submit(Card card, Direction direction, Order o, Func<bool> stillRunning)
+    {
+        var result = await api.Call("/api/v1/orders", "POST", new
+        {
+            clientOid = o.ClientId, symbol = card.Symbol, marginMode = card.Margin.ToString().ToUpperInvariant(),
+            leverage = card.Leverage, positionSide = direction.Value(), side = direction == Direction.Long ? "buy" : "sell",
+            type = "limit", size = o.Size, price = o.Price.Number(), timeInForce = "GTC", reduceOnly = false, postOnly = true
+        }, allowed: stillRunning);
+        if (result.Str("orderId").Length == 0 || result.Str("clientOid") != o.ClientId)
+            throw new IOException("Confirmation");
+        return result.Str("orderId");
+    }
+
+    public async Task<Snapshot> Lookup(string symbol, Order order)
+    {
+        var row = await api.Call("/api/v1/orders/" +
+            (order.Id == null ? "byClientOid?clientOid=" + order.ClientId : Uri.EscapeDataString(order.Id)));
+        if (row.Str("clientOid") != order.ClientId || row.Str("symbol") != symbol ||
+            row.Int("size") != order.Size || row.Num("price") != order.Price)
+            throw new IOException("Order identity");
+        bool active = row.GetProperty("isActive").GetBoolean();
+        long filled = row.Int("dealSize");
+        if (row.Str("filledSize") != "" && row.Int("filledSize") != filled ||
+            !active && row.Str("status") is not ("done" or "match" or "filled" or "canceled" or "cancelled"))
+            throw new IOException("Inconsistent order");
+        return new(row.Str("id"), filled, row.Num("dealValue"), active);
+    }
+
+    public async Task Cancel(string symbol, Order order)
+    {
+        if (string.IsNullOrEmpty(order.Id)) throw new IOException("No order id");
+        await api.Call("/api/v1/orders/" + Uri.EscapeDataString(order.Id), "DELETE");
+    }
+}

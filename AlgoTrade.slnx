@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Core/Core.csproj" />
+  <Project Path="KuCoin/KuCoin.csproj" />
+  <Project Path="Desktop/Desktop.csproj" />
+  <Project Path="Checks/Checks.csproj" />
+</Solution>
