@@ -33,6 +33,8 @@ public record Order(string ClientId, decimal Reference, decimal Price, long Size
     [JsonIgnore] public bool MarketExit => ExitSide != null && Price == 0;
     public string? Id { get; set; }
     public long Seen { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long Reported { get; set; }
     public decimal SeenValue { get; set; }
     public bool Canceling { get; set; }
     public int Attempts { get; set; }
@@ -61,10 +63,13 @@ public sealed class Rule
     public int? ApprovedCount { get; set; }
     public ExitOptions? Exit { get; set; }
     public ExitProgress? Closing { get; set; }
-    [JsonIgnore] public bool HasOrders => HasEntries || Closing?.Live != null;
-    [JsonIgnore] public IEnumerable<Order> ActiveOrders => Closing?.Live is { } close ? Entries.Append(close) : Entries;
-    [JsonIgnore] public bool HasEntries => Order != null || Basket?.Levels.Any(l => l.Live != null) == true;
-    [JsonIgnore] public IEnumerable<Order> Entries => Order != null ? [Order] :
+    public SpreadOptions? Spread { get; set; }
+    public SpreadState? Capture { get; set; }
+    [JsonIgnore] public bool HasOrders => HasEntries || Closing?.Live != null || Capture?.Exits.Any() == true;
+    [JsonIgnore] public IEnumerable<Order> ActiveOrders => Capture != null ? Entries.Concat(Capture.Exits) :
+        Closing?.Live is { } close ? Entries.Append(close) : Entries;
+    [JsonIgnore] public bool HasEntries => Order != null || Basket?.Levels.Any(l => l.Live != null) == true || Capture?.Entries.Any() == true;
+    [JsonIgnore] public IEnumerable<Order> Entries => Capture != null ? Capture.Entries : Order != null ? [Order] :
         Basket?.Levels.Select(x => x.Live).OfType<Order>() ?? [];
     public long Target { get; set; }
     public long Filled { get; set; }
@@ -76,7 +81,7 @@ public sealed class Rule
     public string Status { get; set; } = "Остановлена";
     public List<string> History { get; init; } = [];
     [JsonIgnore] public bool Locked => Intent != Intent.Off || HasOrders;
-    [JsonIgnore] public string Side => Config.Side == Direction.Long ? "Лонг" : "Шорт";
+    [JsonIgnore] public string Side => Spread != null ? "Сбор спреда" : Config.Side == Direction.Long ? "Лонг" : "Шорт";
     public void Log(string text)
     {
         History.Insert(0, $"{DateTime.Now:HH:mm:ss}   {text}");
@@ -86,6 +91,7 @@ public sealed class Rule
     public void ResetCycle(bool keepExit = false)
     {
         if (!keepExit) Closing = Exit == null ? null : new();
+        Capture = Spread == null ? null : new();
         Basket = null;
         Suggested = null;
         ApprovedCount = null;
@@ -107,6 +113,13 @@ public interface IExchange
     Task<string> Submit(Card card, Direction side, Order order, Func<bool> stillRunning);
     Task<Snapshot> Lookup(string symbol, Order order);
     Task Cancel(string symbol, Order order);
+    Task CancelPriority(string symbol, Order order, Action sending, bool urgent = true)
+    {
+        sending();
+        return Cancel(symbol,order);
+    }
+    async Task<(long Long, long Short)> Positions(string symbol, bool oneWay) =>
+        (await Position(symbol, Direction.Long, oneWay), await Position(symbol, Direction.Short, oneWay));
 }
 
 public static class Pricing
@@ -118,9 +131,14 @@ public static class Pricing
         var buy = p.Side == Direction.Long;
         var ticks = reference * (1 + (buy ? -p.Offset : p.Offset) / 100) / c.Tick;
         var price = (buy ? decimal.Floor(ticks) : decimal.Ceiling(ticks)) * c.Tick;
+        return AtPrice(c, reference, price, p.Notional, remaining);
+    }
+
+    public static Order AtPrice(Contract c, decimal reference, decimal price, decimal notional, long remaining = 0)
+    {
         if (price <= 0) throw new Rejected("Цена меньше одного тика.");
         var lotValue = c.Lot * price * c.Multiplier;
-        var size = remaining > 0 ? remaining : decimal.Floor(p.Notional / lotValue) * c.Lot;
+        var size = remaining > 0 ? remaining : decimal.Floor(notional / lotValue) * c.Lot;
         if (size < c.Lot) throw new Rejected($"Минимум один лот ≈ {lotValue:G8} USDT.");
         if (size % c.Lot != 0 || size > c.MaxSize)
             throw new Rejected("Объём вне шага или лимита контрактов KuCoin.");

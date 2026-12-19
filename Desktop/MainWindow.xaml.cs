@@ -75,6 +75,7 @@ public partial class MainWindow : Window
     internal void Freeze()
     {
         timer.Stop();
+        StopSpreadFeeds();
         foreach (var p in data.Profiles) p.Api?.Dispose();
         IsEnabled = false;
     }

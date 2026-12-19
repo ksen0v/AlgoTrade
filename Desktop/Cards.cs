@@ -45,7 +45,7 @@ public partial class MainWindow
             vault.Save();
             Render();
         }, true);
-        var head = Ends(LabelText(r.Grid == null ? "Лимитка за спредом" : "Сетка за спредом",13,"ink",true), Row(edit, remove));
+        var head = Ends(LabelText(r.Spread != null ? "Сбор спреда" : r.Grid == null ? "Лимитка за спредом" : "Сетка за спредом",13,"ink",true), Row(edit, remove));
         string summary = $"{r.Side}  ·  {Num(p.Notional)} USDT  ·  {Num(p.Offset)}%  ·  порог {Num(p.Threshold)}%";
         var details = LabelText(summary,11,"muted");
         var status = LabelText("",12);
@@ -79,8 +79,10 @@ public partial class MainWindow
         }
         var body = Stack(head, details, Ends(status.Space(right:5), action).Space(7),
             new Border { Background = ColorOf("line"), Height = 1 }.Space(7),
-            Pair(Metric(p.Side == Direction.Long ? "Лучший bid" : "Лучший ask", reference), Metric(r.Grid == null ? "Цена лимитки" : "Диапазон цен", limit)),
-            Metric(r.Grid == null ? "Объём заявки" : "Выставлено",size), Metric("Исполнено", filled),
+            r.Spread == null
+                ? Pair(Metric(p.Side == Direction.Long ? "Лучший bid" : "Лучший ask", reference), Metric(r.Grid == null ? "Цена лимитки" : "Диапазон цен", limit))
+                : Pair(Metric("Лонг · зона / вход",reference),Metric("Шорт · зона / вход",limit)),
+            Metric(r.Spread != null ? "Защита Binance" : r.Grid == null ? "Объём заявки" : "Выставлено",size), Metric("Исполнено", filled),
             new Border { Background = ColorOf("line"), Height = 1 }.Space(7),
             journal.Space(4),history,latest);
         refresh.Add(() =>
@@ -93,7 +95,8 @@ public partial class MainWindow
             action.Content = active ? "Остановить" : "Запустить";
             action.IsEnabled = r.Intent != Intent.Stop && !draining && (active || engine?.Busy != true);
             reference.Text = engine?.Market is decimal mark ? Num(mark) : "—";
-            if (r.Grid == null)
+            if (r.Spread != null) ShowSpread(r,engine,details,reference,limit,size,filled);
+            else if (r.Grid == null)
             {
                 limit.Text = r.Order is { } o ? Num(o.Price) : "—";
                 size.Text = r.Order is { } order
@@ -131,6 +134,7 @@ public partial class MainWindow
         }
         AddOption("Лимитка за спредом", () => Form(c, null));
         AddOption("Сетка за спредом", () => GridForm(c, null));
+        AddOption("Сбор спреда", () => SpreadForm(c, null));
         var menu = Box(Stack(Ends(LabelText("Функции",13,"muted",true), Icon("\uE711","Закрыть",ClosePopup,true)),options), "surface");
         menu.Width = 206;
         menu.VerticalAlignment = VerticalAlignment.Top;
@@ -140,7 +144,7 @@ public partial class MainWindow
 
     private void EditForm(Card c, Button anchor, Rule rule)
     {
-        if (!rule.Locked) ShowPopup(anchor, rule.Grid == null ? Form(c,rule) : GridForm(c,rule));
+        if (!rule.Locked) ShowPopup(anchor, rule.Spread != null ? SpreadForm(c,rule) : rule.Grid == null ? Form(c,rule) : GridForm(c,rule));
     }
 
     private Border Form(Card c, Rule? r)

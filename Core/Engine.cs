@@ -22,7 +22,9 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         P.Validate();
         rule.Grid?.Validate(P);
         rule.Exit?.Validate();
+        rule.Spread?.Validate();
         rule.ResetCycle();
+        if (rule.Spread != null) ResetSpread();
         exitPoll = exitRetry = exitBook = default;
         netCheck = null;
         lastNetEntry = 0;
@@ -42,6 +44,7 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
     {
         if (!rule.Locked) return;
         rule.Intent = Intent.Stop;
+        if (rule.Spread != null) PullSpread(rule.ActiveOrders, Now);
         rule.Status = "Остановка";
         foreach (var order in rule.ActiveOrders) order.Canceling = true;
         rule.Suggested = null;
@@ -73,6 +76,11 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
         dirty = true;
         resync |= reconnect;
         if (reconnect) prepared = null;
+        if (rule.Spread != null && reconnect && Running && !Connected)
+        {
+            Guard = new();
+            SuspendSpread("Нет связи с KuCoin", Now);
+        }
     }
 
     private void End(string reason, bool error = false)
@@ -97,10 +105,18 @@ public sealed partial class Engine(Card card, Rule rule, IExchange exchange, Act
 
     public async Task Tick(Book? quote = null)
     {
+        if (rule.Spread != null && Running) CheckSpread();
         if (Busy || !rule.Locked) return;
         Busy = true;
         try
         {
+            if (rule.Spread != null)
+            {
+                spreadWake = false;
+                await SpreadStep();
+                if (spreadWake && rule.Locked) await SpreadStep();
+                return;
+            }
             if (Now >= retry && (rule.Closing?.EntriesDone != true || rule.HasEntries || rule.Waiting))
                 await StepEntries(quote);
             if (rule.Locked && !rule.Waiting && rule.Closing is { } closing && Now >= exitRetry)

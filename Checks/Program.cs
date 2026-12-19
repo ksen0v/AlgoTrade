@@ -4,6 +4,23 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
+if (args.SequenceEqual(["--spread-public"]))
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(24));
+    int books = 0, spot = 0, futures = 0;
+    await Task.WhenAll(
+        SpreadStreams.Depth("XBTUSDTM", b =>
+        {
+            if (b == null) Console.WriteLine("KuCoin L2 disconnected");
+            else if (++books == 1) Console.WriteLine($"{b.Top} {b.Sequence} {b.Bids.Length}/{b.Asks.Length}");
+        }, timeout.Token, Console.WriteLine),
+        SpreadStreams.Binance("BTCUSDT", BinanceMarket.Spot, p => { if (p > 0) spot++; },timeout.Token),
+        SpreadStreams.Binance("BTCUSDT", BinanceMarket.Futures, p => { if (p > 0) futures++; },timeout.Token));
+    Console.WriteLine($"KuCoin L2 {books}, Binance Spot {spot}, Futures {futures}");
+    Check(books > 1 && spot > 1 && futures > 1,"public spread feeds");
+    return;
+}
+
 if (args.SequenceEqual(["--public"]))
 {
     using var market = new Exchange();
@@ -195,6 +212,8 @@ await hold.Engine.Tick(new Book(119, 120));
 Check(hold.Api.Submits == 1 && hold.Api.Cancels == 2, "no replacement while cancel pending");
 
 await GridChecks.Run(Check);
+try { await SpreadChecks.Run(Check); }
+catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; return; }
 
 var handler = new Recorded();
 using var adapter = new Exchange(new Credentials { Key = "sample", Secret = "sample", Passphrase = "sample" }, new HttpClient(handler));
@@ -235,6 +254,9 @@ await adapter.Submit(netCard,Direction.Short,closeShort,() => true);
 Check(handler.Writes == 6, "One-Way market buy reduces short with no limit price");
 var response = await adapter.Lookup(netCard.Symbol,closeShort);
 Check(response is { Active: false, Filled: 3 }, "market execution confirms by clientOid with no quoted price");
+bool sent = false;
+await adapter.CancelPriority(netCard.Symbol,closeShort,() => sent = true);
+Check(sent && handler.Writes == 7, "priority DELETE by clientOid includes symbol and send timestamp");
 
 sealed class Fixture
 {
@@ -326,13 +348,16 @@ sealed class Recorded : HttpMessageHandler
     {
         if (!req.Headers.Contains("KC-API-SIGN")) throw new Exception("signature");
         if (req.Method != HttpMethod.Get) Writes++;
-        using var body = JsonDocument.Parse(req.Method == HttpMethod.Get ? "{}" : await req.Content!.ReadAsStringAsync(token));
+        using var body = JsonDocument.Parse(req.Content?.Headers.ContentLength is null or 0
+            ? "{}" : await req.Content.ReadAsStringAsync(token));
         var b = body.RootElement;
         object data = req.RequestUri!.AbsolutePath switch
         {
             "/api/ua/v2/account/mode" => new { selfAccountMode = Classic ? "CLASSIC" : "UNIFIED" },
             "/api/v1/user/api-key" => new { permission = "General,Futures", uid = 1 },
             "/api/v1/account-overview" => new { availableMargin = 10 },
+            "/api/v1/orders/client-order/close-short" when req.Method == HttpMethod.Delete &&
+                req.RequestUri.Query == "?symbol=XBTUSDTM" => new { clientOid = "close-short" },
             "/api/v2/position/getPositionMode" => new { positionMode = Hedge ? 1 : 0 },
             "/api/v2/position/getMarginMode" => new { marginMode = "CROSS" },
             "/api/v2/getCrossUserLeverage" => new { leverage = "1" },

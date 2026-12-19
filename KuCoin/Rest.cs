@@ -37,10 +37,13 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
         AutomaticDecompression = DecompressionMethods.All
     }) { Timeout = TimeSpan.FromSeconds(12) };
     private static readonly SemaphoreSlim Gate = new(1);
+    private static readonly SemaphoreSlim Ordinary = new(1);
     private static long resume;
 
-    private static async Task Pace(int interval)
+    private static async Task Pace(int interval, bool priority)
     {
+        // At most one ordinary request can be ahead of urgent cancellations.
+        if (!priority) await Ordinary.WaitAsync();
         await Gate.WaitAsync();
         try
         {
@@ -49,7 +52,11 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
                 await Task.Delay((int)Math.Min(ms, 30000));
             Interlocked.Exchange(ref resume, Environment.TickCount64 + interval);
         }
-        finally { Gate.Release(); }
+        finally
+        {
+            Gate.Release();
+            if (!priority) Ordinary.Release();
+        }
     }
 
     private static void Backoff(int ms)
@@ -64,7 +71,7 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
     }
 
     public async Task<JsonElement> Call(string path, string method = "GET", object? data = null,
-        bool auth = true, bool general = false, Func<bool>? allowed = null)
+        bool auth = true, bool general = false, Func<bool>? allowed = null, Action? sending = null, bool priority = false)
     {
         // Classic VIP0 futures pool: 2000 weight per 30s. Space trading requests
         // by their weight, leaving room for other clients and respecting reset headers.
@@ -77,7 +84,7 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
             ("GET",_) when path.StartsWith("/api/v1/orders/") => 80,
             _ => 125
         };
-        await Pace(interval);
+        await Pace(interval,priority);
         if (allowed?.Invoke() == false) throw new Rejected("Отправка прервана до передачи на биржу.");
         var host = general ? "https://api.kucoin.com" : "https://api-futures.kucoin.com";
         using var request = new HttpRequestMessage(new HttpMethod(method), host + path);
@@ -95,6 +102,7 @@ internal sealed class Rest(Credentials? keys, HttpClient? client)
             request.Headers.Add("KC-API-PASSPHRASE", Sign(keys.Passphrase));
             request.Headers.Add("KC-API-SIGN", Sign(timestamp + method + Uri.UnescapeDataString(path) + body));
         }
+        sending?.Invoke();
         using var response = await (client ?? Http).SendAsync(request);
         string? Header(string key) => response.Headers.TryGetValues(key, out var v) ? v.FirstOrDefault() : null;
         if (int.TryParse(Header("gw-ratelimit-remaining"), out int left) && left < 40 &&

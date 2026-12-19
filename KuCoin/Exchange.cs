@@ -9,9 +9,9 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
     private readonly Rest api = new(keys, client);
     private readonly SemaphoreSlim changes = new(1);
     private Feed? feed;
-    public void Watch(IEnumerable<string> symbols, Action<string?, string?> changed)
+    public void Watch(IEnumerable<string> symbols, Action<string?, string?> changed, Action<OrderNotice>? notice = null)
     {
-        feed ??= new Feed(api, changed, keys != null);
+        feed ??= new Feed(api, changed, keys != null, notice);
         feed.Watch(symbols);
     }
     public bool Ready(string symbol) => feed?.Ready(symbol) == true;
@@ -81,7 +81,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
         return new(info.Str("uid"), await Balance(), await Hedge());
     }
 
-    private async Task<JsonElement> Positions(string symbol, bool oneWay)
+    private async Task<JsonElement> PositionRows(string symbol, bool oneWay)
     {
         var positions = await api.Call("/api/v2/position?symbol=" + Uri.EscapeDataString(symbol));
         foreach (var row in positions.EnumerateArray())
@@ -92,15 +92,22 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
 
     public async Task<long> Position(string symbol, Direction side, bool oneWay = false)
     {
-        var rows = await Positions(symbol,oneWay);
+        var sizes = await Positions(symbol,oneWay);
+        return side == Direction.Long ? sizes.Long : sizes.Short;
+    }
+
+    public async Task<(long Long, long Short)> Positions(string symbol, bool oneWay)
+    {
+        var rows = await PositionRows(symbol,oneWay);
         if (oneWay)
         {
             if (rows.GetArrayLength() > 1) throw new IOException("Multiple net positions");
             long net = rows.GetArrayLength() == 0 ? 0 : rows[0].Int("currentQty");
-            return Math.Max(0,side == Direction.Long ? net : checked(-net));
+            return (Math.Max(0,net), Math.Max(0,checked(-net)));
         }
-        return rows.EnumerateArray().Where(x => x.Str("positionSide") == side.Value())
+        long Total(Direction side) => rows.EnumerateArray().Where(x => x.Str("positionSide") == side.Value())
             .Sum(x => Math.Abs(x.Int("currentQty")));
+        return (Total(Direction.Long),Total(Direction.Short));
     }
 
     public async Task Prepare(Card card, bool allowChanges)
@@ -116,7 +123,7 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
             async Task EnsureIdle()
             {
                 if (!allowChanges) throw new Rejected("Параметры на KuCoin изменились. Проверьте и запустите заново.");
-                if ((await Positions(symbol,card.OneWay)).EnumerateArray().Any(x => x.Int("currentQty") != 0) ||
+                if ((await PositionRows(symbol,card.OneWay)).EnumerateArray().Any(x => x.Int("currentQty") != 0) ||
                     (await api.Call("/api/v1/orders" + suffix + "&status=active")).Int("totalNum") != 0)
                     throw new Rejected("На контракте есть позиции или заявки. Согласуйте режим и плечо на KuCoin.");
             }
@@ -259,5 +266,12 @@ public sealed class Exchange(Credentials? keys = null, HttpClient? client = null
     {
         if (string.IsNullOrEmpty(order.Id)) throw new IOException("No order id");
         await api.Call("/api/v1/orders/" + Uri.EscapeDataString(order.Id), "DELETE");
+    }
+
+    public async Task CancelPriority(string symbol, Order order, Action sending, bool urgent = true)
+    {
+        var path = order.Id is { } id ? Uri.EscapeDataString(id) :
+            "client-order/" + Uri.EscapeDataString(order.ClientId) + "?symbol=" + Uri.EscapeDataString(symbol);
+        await api.Call("/api/v1/orders/" + path, "DELETE", sending: sending, priority: urgent);
     }
 }

@@ -6,7 +6,7 @@ namespace AlgoTrade.KuCoin;
 
 // The owning dispatcher serializes feed changes with rule ticks. Private messages
 // invalidate REST snapshots. Never add a websocket match to a cumulative REST fill.
-internal sealed class Feed(Rest api, Action<string?, string?> changed, bool authenticated) : IDisposable
+internal sealed class Feed(Rest api, Action<string?, string?> changed, bool authenticated, Action<OrderNotice>? notice) : IDisposable
 {
     private CancellationTokenSource? prices, account;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (Book Book, long Seq, long At)> books = new();
@@ -41,13 +41,14 @@ internal sealed class Feed(Rest api, Action<string?, string?> changed, bool auth
         else if (account == null)
         {
             account = new();
-            _ = Run(["/contractMarket/tradeOrders", "/contract/positionAll"], true, account.Token);
+            Run(["/contractMarket/tradeOrders", "/contract/positionAll"], true, account.Token);
         }
         prices = new();
-        _ = Run(next.Select(x => "/contractMarket/tickerV2:" + x).ToArray(), false, prices.Token);
+        Run(next.Select(x => "/contractMarket/tickerV2:" + x).ToArray(), false, prices.Token);
     }
 
-    private async Task Run(string[] topics, bool auth, CancellationToken token)
+    // Let the owning dispatcher handle a durable-write failure in an order callback.
+    private async void Run(string[] topics, bool auth, CancellationToken token)
     {
         int delay = 2;
         while (!token.IsCancellationRequested)
@@ -120,6 +121,10 @@ internal sealed class Feed(Rest api, Action<string?, string?> changed, bool auth
                             if (auth)
                             {
                                 string id = data.Str("orderId");
+                                if (id.Length > 0 && long.TryParse(data.Str("filledSize"), out var filled) && filled > 0)
+                                    notice?.Invoke(new(symbol,id,data.Str("clientOid"),filled,
+                                        data.Str("type") == "match" && long.TryParse(data.Str("ts"),out long ts)
+                                            ? DateTimeOffset.FromUnixTimeMilliseconds(ts / 1_000_000) : null));
                                 if (id.Length > 0 && data.Str("type") == "canceled" && data.Str("status") == "done")
                                 {
                                     if (cancelled.Count >= 512) cancelled.Remove(cancelled.Keys.First());
@@ -141,7 +146,7 @@ internal sealed class Feed(Rest api, Action<string?, string?> changed, bool auth
                     incoming = Receive(socket, token);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not StorageFailure)
             {
                 if (token.IsCancellationRequested) return;
                 if (auth) privateReady = false;

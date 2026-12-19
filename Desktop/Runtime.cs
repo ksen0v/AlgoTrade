@@ -25,6 +25,7 @@ public partial class MainWindow
         Application.Current.Exit += (_, _) =>
         {
             timer.Stop();
+            StopSpreadFeeds();
             tray.Visible = false;
             tray.Dispose();
             foreach (var profile in data.Profiles) profile.Api?.Dispose();
@@ -87,8 +88,19 @@ public partial class MainWindow
                 {
                     foreach (var card in p.Cards.Where(c => symbol == null || c.Symbol == symbol))
                     foreach (var rule in card.Rules)
-                        if (string.IsNullOrEmpty(id) || rule.Order?.Id == null || rule.Order.Id == id || rule.Closing?.Live?.Id == id)
-                            engines.GetValueOrDefault(rule)?.Invalidate(symbol == null, id);
+                        if (string.IsNullOrEmpty(id) || (rule.Spread == null
+                            ? rule.Order?.Id == null || rule.Order.Id == id || rule.Closing?.Live?.Id == id
+                            : rule.ActiveOrders.Any(o => o.Id == null || o.Id == id)))
+                        {
+                            var engine = engines.GetValueOrDefault(rule);
+                            engine?.Invalidate(symbol == null, id);
+                            if (rule.Spread != null && engine != null) Advance(engine,null);
+                        }
+                }, notice =>
+                {
+                    foreach (var card in p.Cards.Where(c => c.Symbol == notice.Symbol))
+                    foreach (var rule in card.Rules.Where(r => r.Spread != null))
+                        engines.GetValueOrDefault(rule)?.OnOrder(notice);
                 });
             foreach (var c in active)
             foreach (var r in c.Rules.Where(r => r.Locked))
@@ -98,6 +110,7 @@ public partial class MainWindow
                 if (r.Intent == Intent.Run && p.Api.FeedError is { } error && r.Order?.Canceling != true) r.Status = error;
             }
         }
+        WatchSpreadFeeds();
         Refresh();
         if (draining && !data.Profiles.Any(p => p.Active) && !engines.Values.Any(e => e.Busy)) Quit();
     }
@@ -160,6 +173,15 @@ public partial class MainWindow
             "\nOne-Way · встречные входы могут закрыть и перевернуть общую позицию.";
         if (r.Exit is { } exit) caution += $"\nВыход · {ExitTitle(exit)}. Только сокращение позиции. Остальные входы остаются." +
             (exit.Method == ExitMethod.Market ? " Возможно проскальзывание." : "");
+        if (r.Spread is { } spread)
+        {
+            details = $"На каждую сторону по {Num(config.Notional)} USDT. Минимальный отступ {Num(config.Offset)}%.";
+            caution += $"\nЗащита Binance {spread.Market} · {spread.Pair}. " +
+                $"Возврат за {Num(spread.ReturnSeconds)} с с допуском {Num(spread.Tolerance)}%.\n" +
+                (spread.AutoLimit ? "Выход лимиткой внутри спреда." : "Ручной выход.") +
+                (spread.MarketOnTimeout ? " При невозврате — рыночное закрытие с возможным проскальзыванием." : " При невозврате — срочный сигнал.") +
+                "\nБиржа объединяет позиции. Избегайте одновременных сделок на этом контракте.";
+        }
         if (config.Repeat) caution += "\nПосле закрытия позиции вход повторится.";
         if (!Confirm($"Запустить реальную торговлю?\n\n{p.Name} · {c.Symbol} · {r.Side} · {Num(config.Notional)} USDT\n" +
             $"KuCoin применит {c.Margin} и плечо {c.Leverage}× к контракту. {details}{caution}\n" +
